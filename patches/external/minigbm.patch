@@ -1,0 +1,1053 @@
+diff --git a/Android.bp b/Android.bp
+index d044e7dc821ade1d8105f019af324e6c24a0fb93..3da596acf886367dd0ae8937766d73f1b8b91405 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -251,6 +251,9 @@ cc_library_headers {
+     export_include_dirs: ["cros_gralloc"],
+     visibility: [
+         "//device/generic/goldfish-opengl/system/hwc3:__subpackages__",
++        // TB8703N-M202: hwc2onfbadapter reads per-layer fds/strides for the
++        // multi-plane direct-flip gate
++        "//hardware/interfaces/graphics/composer/2.1/utils/hwc2onfbadapter",
+     ],
+ }
+ 
+@@ -323,3 +326,58 @@ cc_library_shared {
+     defaults: ["minigbm_cros_gralloc0_defaults"],
+     shared_libs: ["libminigbm_gralloc_arcvm"],
+ }
++
++// TB8703N M87: self-contained msm gralloc0 module for ramdisk bind-mount
++// deployment on the mainline bring-up image. The driver core and the libs
++// absent from the flashed vendor image (libdmabufheap, libsync) are linked
++// statically; every remaining NEEDED entry already exists in the device
++// vendor image or is LLNDK.
++cc_library_shared {
++    name: "gralloc.minigbm_msm_tb8703n",
++    defaults: ["minigbm_defaults"],
++    cflags: msm_cflags,
++    relative_install_path: "hw",
++    vendor: true,
++    header_libs: [
++        "libhardware_headers",
++        "libnativebase_headers",
++        "libsystem_headers",
++        "minigbm_headers",
++    ],
++    srcs: [
++        ":minigbm_core_files",
++        ":minigbm_gralloc_common_files",
++        ":minigbm_gralloc0_files",
++        "cros_gralloc/gralloc0/gralloc0_fb_tb8703n.cc",
++    ],
++    static_libs: [
++        "libarect",
++        "libdmabufheap",
++        "libion",
++    ],
++    // M87b: libgralloctypes dropped -- the compiled sources reference zero of
++    // its symbols, but as a DT_NEEDED it dragged the mapper@4.0/libhidlbase
++    // HIDL chain into RTLD_NOW load in the sphal namespace, which is what made
++    // hw_get_module reject the module in the stripped bring-up image.
++    shared_libs: [
++        "android.hardware.graphics.common-V6-ndk",
++        "libbase",
++        "libcutils",
++        "libdrm",
++        "liblog",
++        "libnativewindow",
++        "libsync",
++    ],
++}
++
++// TB8703N M87d: report the exact legacy HAL lookup and sphal dlopen failure.
++cc_binary {
++    name: "tb8703n_gralloc_probe",
++    srcs: ["tb8703n_gralloc_probe.cpp"],
++    vendor: true,
++    shared_libs: [
++        "libcutils",
++        "libhardware",
++        "libvndksupport",
++    ],
++}
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index cb8b94b6868dcfe4d8d4a909592850ac9b765d14..e2f61fe61bf197c9a3160a46f406f2b47ec6684a 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -342,10 +342,13 @@ int32_t cros_gralloc_driver::allocate(const struct cros_gralloc_buffer_descripto
+ 		goto destroy_hnd;
+ 	}
+ 
+-	ret = buffer->initialize_metadata(descriptor);
+-	if (ret) {
+-		ALOGE("Failed to allocate: failed to initialize cros_gralloc_buffer metadata.");
+-		goto destroy_hnd;
++	/* gralloc0 deliberately has no reserved metadata fd. */
++	if (descriptor->enable_metadata_fd) {
++		ret = buffer->initialize_metadata(descriptor);
++		if (ret) {
++			ALOGE("Failed to allocate: failed to initialize cros_gralloc_buffer metadata.");
++			goto destroy_hnd;
++		}
+ 	}
+ 
+ 	{
+diff --git a/cros_gralloc/cros_gralloc_helpers.cc b/cros_gralloc/cros_gralloc_helpers.cc
+index 9495778f21601606caae43d153015816cc0a8993..fe71f0bbcf6aec30a8c210f5effc454b068b4482 100644
+--- a/cros_gralloc/cros_gralloc_helpers.cc
++++ b/cros_gralloc/cros_gralloc_helpers.cc
+@@ -120,7 +120,17 @@ uint64_t cros_gralloc_convert_usage(uint64_t usage)
+ 	/* HWC wants to use display hardware, but can defer to OpenGL. */
+ 	handle_usage(&usage, GRALLOC_USAGE_HW_COMPOSER, &use_flags,
+ 		     BO_USE_SCANOUT | BO_USE_TEXTURE);
+-	handle_usage(&usage, GRALLOC_USAGE_HW_FB, &use_flags, BO_USE_NONE);
++	/*
++	 * TB8703N bring-up: HW_FB targets must stay linear and CPU-readable
++	 * while remaining valid GPU render targets.  BO_USE_TB8703N_FB lets
++	 * the msm backend substitute a carveout-backed zero-copy scanout
++	 * buffer (M197) when the kernel flip driver is present; otherwise
++	 * they are ordinary GEM buffers copied to fbdev by the gralloc0 fb
++	 * device.
++	 */
++	handle_usage(&usage, GRALLOC_USAGE_HW_FB, &use_flags,
++		     BO_USE_LINEAR | BO_USE_SW_READ_OFTEN | BO_USE_RENDERING |
++			 BO_USE_TB8703N_FB);
+ 	/*
+ 	 * This flag potentially covers external display for the normal drivers (i915/rockchip) and
+ 	 * usb monitors (evdi/udl). It's complicated so ignore it.
+diff --git a/cros_gralloc/gralloc0/gralloc0.cc b/cros_gralloc/gralloc0/gralloc0.cc
+index b6f493d934e94bc4a093ffb79fc0312de4be1dd8..4f9ab419c088df84141f1ed82fbd81b00f4e997a 100644
+--- a/cros_gralloc/gralloc0/gralloc0.cc
++++ b/cros_gralloc/gralloc0/gralloc0.cc
+@@ -154,11 +154,20 @@ static int gralloc0_init(struct gralloc0_module *mod, bool initialize_alloc)
+ 	return 0;
+ }
+ 
++/* TB8703N bring-up fbdev scanout device (gralloc0_fb_tb8703n.cc). */
++int tb8703n_fb0_open(const struct hw_module_t *mod, struct hw_device_t **dev);
++
+ static int gralloc0_open(const struct hw_module_t *mod, const char *name, struct hw_device_t **dev)
+ {
+ 	auto const_module = reinterpret_cast<const struct gralloc0_module *>(mod);
+ 	auto module = const_cast<struct gralloc0_module *>(const_module);
+ 
++	if (!strcmp(name, GRALLOC_HARDWARE_FB0)) {
++		if (gralloc0_init(module, true))
++			return -ENODEV;
++		return tb8703n_fb0_open(mod, dev);
++	}
++
+ 	if (module->initialized) {
+ 		*dev = &module->alloc->common;
+ 		return 0;
+@@ -323,20 +332,11 @@ static int gralloc0_perform(struct gralloc_module_t const *module, int op, ...)
+ 		memset(info, 0, sizeof(*info));
+ 		info->drm_fourcc = drv_get_standard_fourcc(hnd->format);
+ 		info->num_fds = hnd->num_planes;
+-		for (int i = 0; i < info->num_fds; i++)
++		info->modifier = hnd->format_modifier;
++		for (int i = 0; i < info->num_fds; i++) {
+ 			info->fds[i] = hnd->fds[i];
+-
+-		ret = mod->driver->resource_info(handle, strides, offsets, &format_modifier);
+-		if (ret)
+-			break;
+-
+-		info->modifier = format_modifier ? format_modifier : hnd->format_modifier;
+-		for (uint32_t i = 0; i < DRV_MAX_PLANES; i++) {
+-			if (!strides[i])
+-				break;
+-
+-			info->stride[i] = strides[i];
+-			info->offset[i] = offsets[i];
++			info->stride[i] = hnd->strides[i];
++			info->offset[i] = hnd->offsets[i];
+ 		}
+ 		break;
+ 	case GRALLOC_DRM_GET_USAGE:
+diff --git a/cros_gralloc/gralloc0/gralloc0_fb_tb8703n.cc b/cros_gralloc/gralloc0/gralloc0_fb_tb8703n.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..802dd5fcde6880cc8a752c55f1371e24958822c2
+--- /dev/null
++++ b/cros_gralloc/gralloc0/gralloc0_fb_tb8703n.cc
+@@ -0,0 +1,546 @@
++/*
++ * TB8703N mainline bring-up framebuffer device for the minigbm gralloc0
++ * module.
++ *
++ * The device scans out through the lk2nd-provided simplefb (fbdev, XRGB8888).
++ * GRALLOC_USAGE_HW_FB buffers are ordinary linear GEM allocations from the
++ * msm render node; post() copies the posted buffer into the fbdev memory with
++ * DMA_BUF_SYNC bracketing so both CPU-rendered (SwiftShader) and GPU-rendered
++ * (Freedreno) sources stay coherent.
++ */
++
++#include "../cros_gralloc_handle.h"
++#include "../cros_gralloc_helpers.h"
++
++#include <cerrno>
++#include <cinttypes>
++#include <condition_variable>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++
++/*
++ * TB8703N-M196: tear-free double buffering via the kernel M195 flip
++ * driver (/dev/tb8703n_scanout, msm_tb8703n_scanout_diag.c).  The MDP
++ * SSPP SRC0_ADDR latches at vsync on CTL FLUSH, so post() copies into
++ * the OFFSCREEN buffer and flips instead of racing the raster on the
++ * live scanout.  WAIT_LATCH before the copy guarantees the target is
++ * really offscreen (it only ever blocks when SurfaceFlinger outruns the
++ * panel - i.e. it is the swap-interval-1 throttle).  When the device
++ * node is absent the legacy direct copy path is kept as fallback.
++ * ABI mirror of the kernel driver; keep in sync.
++ */
++struct tb8703n_m195_info {
++	uint64_t back_pa;
++	uint32_t size;
++	uint32_t displayed;
++	uint32_t frame_count;
++	uint32_t line_count;
++	uint32_t flush_pending;
++};
++
++#define TB8703N_M195_IOC_GET_INFO	_IOR('T', 1, struct tb8703n_m195_info)
++/* arg: bits [7:0] target (0=front, 1..3=slot), [23:8] stride bytes (0=4800) */
++#define TB8703N_M195_IOC_FLIP		_IOW('T', 2, uint32_t)
++#define TB8703N_M195_IOC_WAIT_LATCH	_IO('T', 3)
++#define TB8703N_M195_IOC_WAIT_VSYNC	_IO('T', 4)
++/* M197: identify a carveout dma-buf fd (returns slot 0..2 or -ENOENT) */
++#define TB8703N_M195_IOC_LOOKUP_BUF	_IOW('T', 6, int)
++#include <drm_fourcc.h>
++#include <fcntl.h>
++#include <hardware/fb.h>
++#include <hardware/gralloc.h>
++#include <linux/dma-buf.h>
++#include <linux/fb.h>
++#include <log/log.h>
++#include <mutex>
++#include <poll.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <thread>
++#include <unistd.h>
++#include <vector>
++
++/*
++ * TB8703N-M193: parallel post() copy.  The 1200x1920x4 = 9.2 MB frame is
++ * read from an uncached dma-buf mapping and written to the write-combined
++ * simplefb mapping; a single core is limited by its own outstanding-miss
++ * window, not by DRAM bandwidth, so the copy parallelizes almost linearly
++ * across the symmetric A53 cluster.  Persistent worker pool (spawned on
++ * fb open) + the caller thread each copy a contiguous band of rows.
++ */
++#define TB8703N_COPY_THREADS 4 /* caller + 3 workers */
++
++struct tb8703n_copy_job {
++	uint8_t *dst;
++	const uint8_t *src;
++	uint32_t dst_stride;
++	uint32_t src_stride;
++	uint32_t row_bytes;
++	uint32_t y0;
++	uint32_t y1;
++	bool swap_rb;
++};
++
++/* C++ pool state lives behind a pointer: framebuffer_device_t has const
++ * members, so the containing device stays a calloc'd C aggregate. */
++struct tb8703n_copy_pool {
++	std::vector<std::thread> workers;
++	std::mutex pool_mutex;
++	std::condition_variable pool_cv;
++	std::condition_variable done_cv;
++	struct tb8703n_copy_job jobs[TB8703N_COPY_THREADS] = {};
++	uint64_t job_seq = 0;      /* bumped per frame to wake workers */
++	uint32_t jobs_pending = 0; /* workers still copying this frame */
++	bool pool_exit = false;
++};
++
++struct tb8703n_fb_device {
++	framebuffer_device_t base;
++	int fb_fd;
++	void *fb_mem;
++	size_t fb_mem_size;
++	uint32_t fb_line_length;
++	uint32_t fb_height;
++	struct tb8703n_copy_pool *pool;
++	/* M196 flip state; flip_fd < 0 = legacy direct-copy mode */
++	int flip_fd;
++	void *back_mem;
++	uint32_t displayed; /* 0 = front (lk2nd fb), 1 = back */
++};
++
++static int tb8703n_fb_set_swap_interval(struct framebuffer_device_t *dev, int interval)
++{
++	if (interval < dev->minSwapInterval || interval > dev->maxSwapInterval)
++		return -EINVAL;
++	return 0;
++}
++
++/*
++ * TB8703N-M194: scanout byte-order contract, kernel-rbswap edition.
++ *
++ * History: lk2nd programs the fetching SSPP for XRGB8888 (fb bytes
++ * B,G,R,X), so the original M186 *minigbm* fix swizzled the AB24 client
++ * target during post().  Kernels containing TB8703N-M186 (commit
++ * cf01463c1792, in the m191+ lineage) instead rewrite the SSPP SRC_UNPACK
++ * to XBGR at late_initcall — the panel then expects fb bytes R,G,B,X.
++ * Both fixes active at once (m191a/m192a regression, run
++ * 20260816-fps-vsync-color) = double swap = R/B inverted on glass again.
++ *
++ * This file now implements the KERNEL-rbswap side of the contract
++ * (SPEC-DISPLAY-01 “互斥，二选一”): AB24/XB24 sources (memory R,G,B,A —
++ * SurfaceFlinger's client target) are copied RAW, and AR24/XR24 sources
++ * (memory B,G,R,X) get the R/B swizzle.  This binary must ONLY ship with
++ * kernels that carry cf01463c1792; pairing it with the m185a kernel
++ * re-introduces the swap.  Bonus: the hot path (AB24) is now pure memcpy.
++ */
++static void tb8703n_copy_row_swap_rb(uint32_t *dst, const uint32_t *src, size_t npx)
++{
++	for (size_t i = 0; i < npx; i++) {
++		uint32_t v = src[i];
++		dst[i] = (v & 0xff00ff00u) | ((v & 0x00ff0000u) >> 16) |
++			 ((v & 0x000000ffu) << 16);
++	}
++}
++
++static void tb8703n_copy_band(const struct tb8703n_copy_job *job)
++{
++	for (uint32_t y = job->y0; y < job->y1; y++) {
++		uint8_t *dst = job->dst + static_cast<size_t>(y) * job->dst_stride;
++		const uint8_t *src = job->src + static_cast<size_t>(y) * job->src_stride;
++		if (job->swap_rb)
++			tb8703n_copy_row_swap_rb(reinterpret_cast<uint32_t *>(dst),
++						 reinterpret_cast<const uint32_t *>(src),
++						 job->row_bytes / 4);
++		else
++			memcpy(dst, src, job->row_bytes);
++	}
++}
++
++static void tb8703n_copy_worker(struct tb8703n_copy_pool *pool, unsigned idx)
++{
++	uint64_t seen_seq = 0;
++
++	for (;;) {
++		std::unique_lock<std::mutex> lock(pool->pool_mutex);
++		pool->pool_cv.wait(
++		    lock, [&] { return pool->pool_exit || pool->job_seq != seen_seq; });
++		if (pool->pool_exit)
++			return;
++		seen_seq = pool->job_seq;
++		struct tb8703n_copy_job job = pool->jobs[idx];
++		lock.unlock();
++
++		tb8703n_copy_band(&job);
++
++		lock.lock();
++		if (--pool->jobs_pending == 0)
++			pool->done_cv.notify_one();
++	}
++}
++
++static int tb8703n_fb_post(struct framebuffer_device_t *dev, buffer_handle_t buffer)
++{
++	auto fb = reinterpret_cast<struct tb8703n_fb_device *>(dev);
++	auto hnd = cros_gralloc_convert_handle(buffer);
++
++	if (!hnd || hnd->num_planes < 1 || hnd->fds[0] < 0) {
++		ALOGE("TB8703N fb post: invalid buffer handle");
++		return -EINVAL;
++	}
++
++	/* TB8703N-M197: zero-copy scanout.  When the posted buffer IS one of
++	 * the kernel carveout slots (minigbm msm.c allocates HW_FB targets
++	 * there), there is nothing to copy: wait out the GPU write fences on
++	 * the dma-buf reservation, then flip the SSPP straight at it.  The
++	 * FLIP ioctl blocks until any previous flip latched, which is the
++	 * swap-interval-1 throttle.  The flip arg carries the buffer stride
++	 * (GPU targets are 64-px aligned: 1216*4 = 4864 != lk2nd 4800). */
++	if (fb->flip_fd >= 0) {
++		int prime_fd = hnd->fds[0];
++		int slot = ioctl(fb->flip_fd, TB8703N_M195_IOC_LOOKUP_BUF, &prime_fd);
++
++		if (slot >= 0 && hnd->strides[0] <= 0xffff) {
++			struct timespec z0, z1, z2;
++			struct pollfd pfd = {};
++			uint32_t arg = (uint32_t)(slot + 1) | (hnd->strides[0] << 8);
++
++			clock_gettime(CLOCK_MONOTONIC, &z0);
++			pfd.fd = hnd->fds[0];
++			pfd.events = POLLIN; /* read access = GPU writes done */
++			poll(&pfd, 1, 50);
++			clock_gettime(CLOCK_MONOTONIC, &z1);
++
++			if (ioctl(fb->flip_fd, TB8703N_M195_IOC_FLIP, &arg) == 0)
++				fb->displayed = (uint32_t)(slot + 1);
++			else
++				ALOGE("TB8703N-M197: FLIP(%u) failed: %s", arg,
++				      strerror(errno));
++			clock_gettime(CLOCK_MONOTONIC, &z2);
++
++			static std::mutex zstats_mutex;
++			static uint64_t zn = 0, fence_sum = 0, fence_max = 0;
++			static uint64_t flip_sum = 0, flip_max = 0;
++			uint64_t fence_us =
++			    (uint64_t)(z1.tv_sec - z0.tv_sec) * 1000000u +
++			    (z1.tv_nsec - z0.tv_nsec) / 1000;
++			uint64_t flip_us =
++			    (uint64_t)(z2.tv_sec - z1.tv_sec) * 1000000u +
++			    (z2.tv_nsec - z1.tv_nsec) / 1000;
++
++			std::lock_guard<std::mutex> guard(zstats_mutex);
++			zn++;
++			fence_sum += fence_us;
++			flip_sum += flip_us;
++			if (fence_us > fence_max)
++				fence_max = fence_us;
++			if (flip_us > flip_max)
++				flip_max = flip_us;
++			if (zn == 1)
++				ALOGI("TB8703N-M197: zero-copy flip active "
++				      "(slot=%d stride=%u)", slot, hnd->strides[0]);
++			if (zn % 512 == 0) {
++				ALOGI("TB8703N-M197 zerocopy stats: n=%" PRIu64
++				      " fence avg=%" PRIu64 "us max=%" PRIu64
++				      "us | flip avg=%" PRIu64 "us max=%" PRIu64 "us",
++				      zn, fence_sum / 512, fence_max,
++				      flip_sum / 512, flip_max);
++				fence_sum = fence_max = 0;
++				flip_sum = flip_max = 0;
++			}
++			return 0;
++		}
++	}
++
++	size_t map_size = hnd->sizes[0] ? hnd->sizes[0] : hnd->total_size;
++	void *src = mmap(nullptr, map_size, PROT_READ, MAP_SHARED, hnd->fds[0], 0);
++	if (src == MAP_FAILED) {
++		ALOGE("TB8703N fb post: dma-buf mmap failed: %s", strerror(errno));
++		return -errno;
++	}
++
++	struct dma_buf_sync sync = {};
++	sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
++	ioctl(hnd->fds[0], DMA_BUF_IOCTL_SYNC, &sync);
++
++	const uint8_t *src_px = static_cast<const uint8_t *>(src) + hnd->offsets[0];
++	uint8_t *dst_px = static_cast<uint8_t *>(fb->fb_mem);
++	uint32_t flip_target = 0;
++	uint64_t wait_us = 0;
++
++	/* M196: copy into the offscreen buffer; make sure the previous flip
++	 * latched first so that buffer is truly off the glass. */
++	if (fb->flip_fd >= 0) {
++		struct timespec w0, w1;
++
++		clock_gettime(CLOCK_MONOTONIC, &w0);
++		ioctl(fb->flip_fd, TB8703N_M195_IOC_WAIT_LATCH);
++		clock_gettime(CLOCK_MONOTONIC, &w1);
++		wait_us = (uint64_t)(w1.tv_sec - w0.tv_sec) * 1000000u +
++			  (w1.tv_nsec - w0.tv_nsec) / 1000;
++
++		flip_target = fb->displayed ? 0 : 1;
++		dst_px = static_cast<uint8_t *>(flip_target ? fb->back_mem : fb->fb_mem);
++	}
++
++	uint32_t rows = hnd->height < fb->fb_height ? hnd->height : fb->fb_height;
++	uint32_t row_bytes =
++	    hnd->strides[0] < fb->fb_line_length ? hnd->strides[0] : fb->fb_line_length;
++	/* M194: kernel SSPP unpack is XBGR — fb wants R,G,B,X bytes, so the
++	 * AB24/XB24 client target copies raw; only AR24/XR24 need swizzle. */
++	bool swap_rb =
++	    hnd->format == DRM_FORMAT_ARGB8888 || hnd->format == DRM_FORMAT_XRGB8888;
++
++	static bool logged_format = false;
++	if (!logged_format) {
++		logged_format = true;
++		ALOGI("TB8703N-M194 fb post: src fourcc=0x%08x stride=%u swap_rb=%d "
++		      "(kernel-rbswap contract, M193 %u-way copy)",
++		      hnd->format, hnd->strides[0], swap_rb, TB8703N_COPY_THREADS);
++	}
++
++	struct timespec t0, t1;
++	clock_gettime(CLOCK_MONOTONIC, &t0);
++
++	/* TB8703N-M193: fan the copy out over the worker pool plus this
++	 * thread; bands are contiguous row ranges so each thread streams
++	 * linearly. Semantics (truncation, sync bracketing) are unchanged;
++	 * swizzle rules are the M194 kernel-rbswap contract. */
++	{
++		struct tb8703n_copy_pool *pool = fb->pool;
++		uint32_t band = (rows + TB8703N_COPY_THREADS - 1) / TB8703N_COPY_THREADS;
++		struct tb8703n_copy_job job0 = {};
++
++		std::unique_lock<std::mutex> lock(pool->pool_mutex);
++		for (unsigned i = 0; i < TB8703N_COPY_THREADS; i++) {
++			struct tb8703n_copy_job *job = &pool->jobs[i];
++			job->dst = dst_px;
++			job->src = src_px;
++			job->dst_stride = fb->fb_line_length;
++			job->src_stride = hnd->strides[0];
++			job->row_bytes = row_bytes;
++			job->y0 = i * band < rows ? i * band : rows;
++			job->y1 = (i + 1) * band < rows ? (i + 1) * band : rows;
++			job->swap_rb = swap_rb;
++		}
++		job0 = pool->jobs[0];
++		pool->jobs_pending = TB8703N_COPY_THREADS - 1;
++		pool->job_seq++;
++		pool->pool_cv.notify_all();
++		lock.unlock();
++
++		tb8703n_copy_band(&job0); /* band 0 on the calling thread */
++
++		lock.lock();
++		pool->done_cv.wait(lock, [&] { return pool->jobs_pending == 0; });
++	}
++
++	clock_gettime(CLOCK_MONOTONIC, &t1);
++
++	/* M196: queue the flip; the hardware latches it at the next vsync. */
++	if (fb->flip_fd >= 0) {
++		if (ioctl(fb->flip_fd, TB8703N_M195_IOC_FLIP, &flip_target) == 0)
++			fb->displayed = flip_target;
++		else
++			ALOGE("TB8703N-M196: FLIP(%u) failed: %s", flip_target,
++			      strerror(errno));
++	}
++
++	/* M194 telemetry: per-512-frame copy/latch-wait stats (µs) so
++	 * frame-time claims are backed by the actual scanout-copy cost. */
++	{
++		static std::mutex stats_mutex;
++		static uint64_t stat_n = 0, stat_sum = 0, stat_max = 0;
++		static uint64_t stat_min = UINT64_MAX;
++		static uint64_t wait_sum = 0, wait_max = 0;
++		uint64_t us = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000u +
++			      (t1.tv_nsec - t0.tv_nsec) / 1000;
++
++		std::lock_guard<std::mutex> guard(stats_mutex);
++		stat_n++;
++		stat_sum += us;
++		if (us > stat_max)
++			stat_max = us;
++		if (us < stat_min)
++			stat_min = us;
++		wait_sum += wait_us;
++		if (wait_us > wait_max)
++			wait_max = wait_us;
++		if (stat_n == 512) {
++			ALOGI("TB8703N-M194 copy stats: n=512 min=%" PRIu64
++			      "us avg=%" PRIu64 "us max=%" PRIu64
++			      "us | latch wait avg=%" PRIu64 "us max=%" PRIu64 "us",
++			      stat_min, stat_sum / stat_n, stat_max,
++			      wait_sum / stat_n, wait_max);
++			stat_n = stat_sum = stat_max = 0;
++			stat_min = UINT64_MAX;
++			wait_sum = wait_max = 0;
++		}
++	}
++
++	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++	ioctl(hnd->fds[0], DMA_BUF_IOCTL_SYNC, &sync);
++
++	munmap(src, map_size);
++	return 0;
++}
++
++static int tb8703n_fb_close(struct hw_device_t *dev)
++{
++	auto fb = reinterpret_cast<struct tb8703n_fb_device *>(dev);
++
++	if (fb->pool) {
++		{
++			std::lock_guard<std::mutex> guard(fb->pool->pool_mutex);
++			fb->pool->pool_exit = true;
++		}
++		fb->pool->pool_cv.notify_all();
++		for (auto &t : fb->pool->workers)
++			t.join();
++		delete fb->pool;
++	}
++
++	if (fb->back_mem && fb->back_mem != MAP_FAILED)
++		munmap(fb->back_mem, fb->fb_mem_size);
++	if (fb->flip_fd >= 0) {
++		/* leave the panel on the lk2nd front buffer */
++		uint32_t front = 0;
++		ioctl(fb->flip_fd, TB8703N_M195_IOC_FLIP, &front);
++		close(fb->flip_fd);
++	}
++	if (fb->fb_mem && fb->fb_mem != MAP_FAILED)
++		munmap(fb->fb_mem, fb->fb_mem_size);
++	if (fb->fb_fd >= 0)
++		close(fb->fb_fd);
++	free(fb);
++	return 0;
++}
++
++int tb8703n_fb0_open(const struct hw_module_t *mod, struct hw_device_t **dev)
++{
++	struct fb_var_screeninfo vinfo;
++	struct fb_fix_screeninfo finfo;
++
++	int fd = open("/dev/graphics/fb0", O_RDWR | O_CLOEXEC);
++	if (fd < 0)
++		fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
++	if (fd < 0) {
++		ALOGE("TB8703N fb0: cannot open fbdev node: %s", strerror(errno));
++		return -errno;
++	}
++
++	if (ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) < 0 ||
++	    ioctl(fd, FBIOGET_FSCREENINFO, &finfo) < 0) {
++		ALOGE("TB8703N fb0: screeninfo query failed: %s", strerror(errno));
++		close(fd);
++		return -errno;
++	}
++
++	if (vinfo.bits_per_pixel != 32) {
++		ALOGE("TB8703N fb0: unexpected %u bpp fb", vinfo.bits_per_pixel);
++		close(fd);
++		return -EINVAL;
++	}
++
++	size_t mem_size = static_cast<size_t>(finfo.line_length) * vinfo.yres;
++	void *mem = mmap(nullptr, mem_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++	if (mem == MAP_FAILED) {
++		ALOGE("TB8703N fb0: scanout mmap failed: %s", strerror(errno));
++		close(fd);
++		return -errno;
++	}
++
++	/* framebuffer_device_t has const members, so value-initialize via calloc. */
++	auto fb = static_cast<tb8703n_fb_device *>(calloc(1, sizeof(struct tb8703n_fb_device)));
++	if (!fb) {
++		munmap(mem, mem_size);
++		close(fd);
++		return -ENOMEM;
++	}
++	fb->pool = new (std::nothrow) tb8703n_copy_pool();
++	if (!fb->pool) {
++		free(fb);
++		munmap(mem, mem_size);
++		close(fd);
++		return -ENOMEM;
++	}
++	fb->fb_fd = fd;
++	fb->fb_mem = mem;
++	fb->fb_mem_size = mem_size;
++	fb->fb_line_length = finfo.line_length;
++	fb->fb_height = vinfo.yres;
++
++	/* M196: bring up the kernel flip path when the M195 driver is there. */
++	fb->flip_fd = -1;
++	fb->back_mem = nullptr;
++	fb->displayed = 0;
++	{
++		int ffd = open("/dev/tb8703n_scanout", O_RDWR | O_CLOEXEC);
++
++		if (ffd >= 0) {
++			struct tb8703n_m195_info info = {};
++
++			if (ioctl(ffd, TB8703N_M195_IOC_GET_INFO, &info) == 0 &&
++			    info.size >= mem_size) {
++				void *back = mmap(nullptr, mem_size,
++						  PROT_READ | PROT_WRITE,
++						  MAP_SHARED, ffd, 0);
++				if (back != MAP_FAILED) {
++					fb->flip_fd = ffd;
++					fb->back_mem = back;
++					fb->displayed = info.displayed;
++					ALOGI("TB8703N-M196: flip mode on "
++					      "(back_pa=0x%" PRIx64 " displayed=%u fc=%u)",
++					      info.back_pa, info.displayed,
++					      info.frame_count);
++				} else {
++					ALOGW("TB8703N-M196: back mmap failed (%s), "
++					      "direct-copy fallback", strerror(errno));
++					close(ffd);
++				}
++			} else {
++				ALOGW("TB8703N-M196: GET_INFO failed/short (%s), "
++				      "direct-copy fallback", strerror(errno));
++				close(ffd);
++			}
++		} else {
++			ALOGI("TB8703N-M196: no /dev/tb8703n_scanout (%s), "
++			      "direct-copy mode", strerror(errno));
++		}
++	}
++
++	fb->base.common.tag = HARDWARE_DEVICE_TAG;
++	fb->base.common.version = 0;
++	fb->base.common.module = const_cast<hw_module_t *>(mod);
++	fb->base.common.close = tb8703n_fb_close;
++
++	const_cast<uint32_t &>(fb->base.flags) = 0;
++	const_cast<uint32_t &>(fb->base.width) = vinfo.xres;
++	const_cast<uint32_t &>(fb->base.height) = vinfo.yres;
++	const_cast<int &>(fb->base.stride) = finfo.line_length / 4;
++	/* XRGB8888 little-endian scanout: red at bit 16 is BGRA byte order. */
++	const_cast<int &>(fb->base.format) =
++	    vinfo.red.offset == 16 ? HAL_PIXEL_FORMAT_BGRA_8888 : HAL_PIXEL_FORMAT_RGBX_8888;
++	const_cast<float &>(fb->base.xdpi) = 283.0f;
++	const_cast<float &>(fb->base.ydpi) = 283.0f;
++	const_cast<float &>(fb->base.fps) = 60.0f;
++	const_cast<int &>(fb->base.minSwapInterval) = 0;
++	const_cast<int &>(fb->base.maxSwapInterval) = 1;
++
++	fb->base.setSwapInterval = tb8703n_fb_set_swap_interval;
++	fb->base.setUpdateRect = nullptr;
++	fb->base.post = tb8703n_fb_post;
++	fb->base.compositionComplete = nullptr;
++
++	/* M193: spawn the persistent copy workers (slots 1..N-1; slot 0 is
++	 * the post() caller). */
++	for (unsigned i = 1; i < TB8703N_COPY_THREADS; i++)
++		fb->pool->workers.emplace_back(tb8703n_copy_worker, fb->pool, i);
++
++	ALOGI("TB8703N fb0: %ux%u line_length=%u format=%d", vinfo.xres, vinfo.yres,
++	      finfo.line_length, fb->base.format);
++
++	*dev = &fb->base.common;
++	return 0;
++}
+diff --git a/drv.h b/drv.h
+index 9150ec60c7bfe686d248e05153f8732994a5c987..fa396377a225f3f0999c9fdc3d18f4876707de5a 100644
+--- a/drv.h
++++ b/drv.h
+@@ -44,6 +44,8 @@ extern "C" {
+ #define BO_USE_SENSOR_DIRECT_DATA	(1ull << 19)
+ 
+ #define BO_USE_ARC_SCREEN_CAP_PROBED	(1ull << 63)
++/* TB8703N-M197: HW_FB client target -> carveout-backed zero-copy scanout */
++#define BO_USE_TB8703N_FB		(1ull << 62)
+ 
+ /* Quirks for allocating a buffer. */
+ #define BO_QUIRK_NONE			0
+diff --git a/msm.c b/msm.c
+index ee585c7807277ec95f27c58e47c9c08dee65a25a..fea2a6f0e745e07994ff6846bac78e50a0cce3dd 100644
+--- a/msm.c
++++ b/msm.c
+@@ -10,12 +10,15 @@
+ #include <dlfcn.h>
+ #include <drm_fourcc.h>
+ #include <errno.h>
++#include <fcntl.h>
+ #include <inttypes.h>
+ #include <msm_drm.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <sys/ioctl.h>
+ #include <sys/mman.h>
++#include <unistd.h>
+ #include <xf86drm.h>
+ 
+ #include "drv_helpers.h"
+@@ -36,6 +39,29 @@
+ 
+ #define MSM_UBWC_TILING 1
+ 
++/*
++ * TB8703N-M197: zero-copy scanout.  HW_FB client targets are allocated
++ * straight out of the kernel flip driver's DTS carveout (three 0x900000
++ * slots exported as dma-bufs by /dev/tb8703n_scanout) so Freedreno
++ * renders directly into memory the MDP can scan out; the gralloc0 fb
++ * device then flips instead of copying.  Slots are handed out once per
++ * allocator process; when they run out (or the driver is absent) the
++ * allocation silently falls back to an ordinary GEM buffer, which the
++ * fb device still handles via the copy path.
++ */
++#define TB8703N_SCANOUT_DEV "/dev/tb8703n_scanout"
++#define TB8703N_M195_IOC_EXPORT_BUF _IOW('T', 5, uint32_t)
++/* TB8703N-M200: export the first FREE app-pool slot (no arg; ret fd) */
++#define TB8703N_M195_IOC_ALLOC_APP_BUF _IO('T', 7)
++/* TB8703N-M204: export a SPAN of contiguous free app slots as one dma-buf
++ * (arg: needed size in bytes; kernel caps the span at 2 slots) */
++#define TB8703N_M195_IOC_ALLOC_APP_BUF2 _IOW('T', 10, uint32_t)
++#define TB8703N_FB_SLOTS 3
++#define TB8703N_FB_SLOT_SIZE 0x900000u
++/* TB8703N-M200: panel-exact dimensions of a direct-flippable app target */
++#define TB8703N_PANEL_W 1200
++#define TB8703N_PANEL_H 1920
++
+ static const uint32_t render_target_formats[] = { DRM_FORMAT_ABGR8888,	   DRM_FORMAT_ARGB8888,
+ 						  DRM_FORMAT_RGB565,	   DRM_FORMAT_XBGR8888,
+ 						  DRM_FORMAT_XRGB8888,	   DRM_FORMAT_ABGR2101010,
+@@ -225,7 +251,7 @@ static bool should_avoid_ubwc(void)
+ static int msm_init(struct driver *drv)
+ {
+ 	struct format_metadata metadata;
+-	uint64_t render_use_flags = BO_USE_RENDER_MASK | BO_USE_SCANOUT;
++	uint64_t render_use_flags = BO_USE_RENDER_MASK | BO_USE_SCANOUT | BO_USE_TB8703N_FB;
+ 	uint64_t texture_use_flags = BO_USE_TEXTURE_MASK | BO_USE_HW_VIDEO_DECODER;
+ 	/*
+ 	 * NOTE: we actually could use tiled in the BO_USE_FRONT_RENDERING case,
+@@ -255,7 +281,8 @@ static int msm_init(struct driver *drv)
+ 	drv_modify_combination(drv, DRM_FORMAT_R8, &LINEAR_METADATA,
+ 			       BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE | BO_USE_HW_VIDEO_DECODER |
+ 				   BO_USE_HW_VIDEO_ENCODER | BO_USE_GPU_DATA_BUFFER |
+-				   BO_USE_SENSOR_DIRECT_DATA);
++				   BO_USE_SENSOR_DIRECT_DATA | BO_USE_RENDERING |
++				   BO_USE_TEXTURE | BO_USE_SCANOUT);
+ 
+ 	/*
+ 	 * Android also frequently requests YV12 formats for some camera implementations
+@@ -276,6 +303,20 @@ static int msm_init(struct driver *drv)
+ 
+ 	drv_modify_linear_combinations(drv);
+ 
++	/*
++	 * TB8703N-M200: never advertise UBWC combinations on this device.
++	 * m200b live evidence: fullscreen app render targets resolved to the
++	 * priority-2 UBWC combo (modifier 0x0500000000000001), but NOTHING on
++	 * this stack can honor it - mesa a5xx rejects QCOM_COMPRESSED imports
++	 * (fd_layout_resource_for_modifier) and every EGL import silently
++	 * falls back to implicit-linear (platform_android.c retries with
++	 * DRM_FORMAT_MOD_INVALID), while the MDP contract never scans UBWC.
++	 * The label only wasted a 61440-byte meta plane per buffer and hid
++	 * the buffers from the M200 direct-flip allocation gate (which
++	 * rightly demands an honest LINEAR modifier).
++	 */
++	return 0;
++
+ 	if (should_avoid_ubwc() || !drv->compression)
+ 		return 0;
+ 
+@@ -283,7 +324,8 @@ static int msm_init(struct driver *drv)
+ 	metadata.priority = 2;
+ 	metadata.modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+ 
+-	render_use_flags &= ~sw_flags;
++	/* UBWC is never scanned out by the TB8703N MDP contract. */
++	render_use_flags &= ~(sw_flags | BO_USE_TB8703N_FB);
+ 	texture_use_flags &= ~sw_flags;
+ 
+ 	msm_add_ubwc_combinations(drv, render_target_formats, ARRAY_SIZE(render_target_formats),
+@@ -298,6 +340,104 @@ static int msm_init(struct driver *drv)
+ 	return 0;
+ }
+ 
++static int tb8703n_scanout_dev_fd(void)
++{
++	static int scanout_fd = -2; /* -2 = not tried yet, -1 = unavailable */
++
++	if (scanout_fd == -2)
++		scanout_fd = open(TB8703N_SCANOUT_DEV, O_RDWR | O_CLOEXEC);
++	if (scanout_fd < 0)
++		scanout_fd = -1;
++	return scanout_fd;
++}
++
++/* TB8703N-M197: hand out one carveout slot as the bo, imported via prime. */
++static int tb8703n_fb_bo_create(struct bo *bo)
++{
++	static uint32_t next_slot = 0;
++	uint32_t slot;
++	int scanout_fd, buf_fd, ret;
++	uint32_t handle;
++
++	if (bo->meta.total_size > TB8703N_FB_SLOT_SIZE)
++		return -EINVAL;
++
++	scanout_fd = tb8703n_scanout_dev_fd();
++	if (scanout_fd < 0)
++		return -ENODEV;
++
++	slot = __atomic_fetch_add(&next_slot, 1, __ATOMIC_SEQ_CST);
++	if (slot >= TB8703N_FB_SLOTS)
++		return -ENOSPC;
++
++	buf_fd = ioctl(scanout_fd, TB8703N_M195_IOC_EXPORT_BUF, &slot);
++	if (buf_fd < 0)
++		return -errno;
++
++	ret = drmPrimeFDToHandle(bo->drv->fd, buf_fd, &handle);
++	close(buf_fd);
++	if (ret) {
++		drv_loge("TB8703N-M197: prime import of slot %u failed: %s\n", slot,
++			 strerror(errno));
++		return ret;
++	}
++
++	bo->handle.u32 = handle;
++	drv_logi("TB8703N-M197: HW_FB bo -> carveout slot %u (stride %u)\n", slot,
++		 bo->meta.strides[0]);
++	return 0;
++}
++
++/*
++ * TB8703N-M200: fullscreen app render targets come from the kernel's second
++ * carveout pool (tb8703n-fb3) so the mini-HWC single-fullscreen-layer path
++ * can flip them onto the panel directly, skipping the SF GLES composition
++ * pass.  The kernel hands out the first free slot; a slot returns to the
++ * pool when the last dma-buf reference dies (BufferQueue free), so app
++ * buffer queues recycle naturally.  Pool exhausted / driver absent -> plain
++ * GEM fallback (SF client-composites those frames as before).
++ */
++static int tb8703n_app_bo_create(struct bo *bo)
++{
++	int scanout_fd, buf_fd, ret;
++	uint32_t handle;
++
++	if (bo->meta.total_size > 2u * TB8703N_FB_SLOT_SIZE)
++		return -EINVAL;
++
++	scanout_fd = tb8703n_scanout_dev_fd();
++	if (scanout_fd < 0)
++		return -ENODEV;
++
++	if (bo->meta.total_size > TB8703N_FB_SLOT_SIZE) {
++		/* TB8703N-M204: wallpaper-class span (two contiguous slots,
++		 * one dma-buf).  Single-slot buffers keep the proven v1
++		 * ioctl so nothing changes for the existing paths. */
++		uint32_t size = (uint32_t)bo->meta.total_size;
++
++		drv_logi("TB8703N-M204B: span alloc %ux%u (%u bytes)\n", bo->meta.width,
++			 bo->meta.height, size);
++		buf_fd = ioctl(scanout_fd, TB8703N_M195_IOC_ALLOC_APP_BUF2, &size);
++	} else {
++		buf_fd = ioctl(scanout_fd, TB8703N_M195_IOC_ALLOC_APP_BUF);
++	}
++	if (buf_fd < 0)
++		return -errno;
++
++	ret = drmPrimeFDToHandle(bo->drv->fd, buf_fd, &handle);
++	close(buf_fd);
++	if (ret) {
++		drv_loge("TB8703N-M200: prime import of app slot failed: %s\n", strerror(errno));
++		return ret;
++	}
++
++	bo->handle.u32 = handle;
++	/* M202B evidence: dims distinguish bar slots from fullscreen targets */
++	drv_logi("TB8703N-M200: app bo %ux%u -> carveout app slot (fmt %08x stride %u)\n",
++		 bo->meta.width, bo->meta.height, bo->meta.format, bo->meta.strides[0]);
++	return 0;
++}
++
+ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t height,
+ 				      uint32_t format, const uint64_t modifier)
+ {
+@@ -307,6 +447,53 @@ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t he
+ 	bo->meta.tiling = (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED) ? MSM_UBWC_TILING : 0;
+ 	msm_calculate_layout(bo);
+ 
++	if ((bo->meta.use_flags & BO_USE_TB8703N_FB) && modifier == DRM_FORMAT_MOD_LINEAR &&
++	    !tb8703n_fb_bo_create(bo)) {
++		bo->meta.format_modifier = DRM_FORMAT_MOD_LINEAR;
++		return 0;
++	}
++
++	/*
++	 * TB8703N-M200: panel-exact, GPU-only, linear AB24/XB24 render
++	 * targets destined for SurfaceFlinger (BO_USE_SCANOUT comes from
++	 * GRALLOC_USAGE_HW_COMPOSER) are the direct-flip candidates of the
++	 * mini-HWC single-fullscreen-layer path.  AB24/XB24 memory order
++	 * (R,G,B,X) is exactly the M194 kernel-rbswap byte contract, so a
++	 * flipped app buffer needs no swizzle.  SW-mapped buffers stay on
++	 * GEM (carveout mmap is WC through the exporter; keep CPU users on
++	 * the proven path).
++	 *
++	 * TB8703N-M202B: the gate widens from panel-exact to FULL-WIDTH
++	 * (any height): the M202 multi-plane flip can stage statusbar /
++	 * navbar / launcher / wallpaper layers on the spare SSPPs, and all
++	 * of those are panel-width surfaces.  Sub-width surfaces (dialogs,
++	 * IMEs) stay on GEM - stacks containing them client-composite as
++	 * before.  Pool exhaustion still falls through to GEM gracefully.
++	 *
++	 * TB8703N-M204B: wallpaper-class surfaces join - full panel
++	 * HEIGHT with OVERSIZED width (the ImageWallpaper parallax
++	 * buffer, e.g. 1920x1920 = 14.1 MB) within the kernel's 2-slot
++	 * span cap.  FLIP_MULTI2 scans a panel-sized crop of it through
++	 * the VIG0 QSEED scaler, which is exactly the home-screen shape
++	 * SF requests.  Landscape-rotated fullscreen buffers do not match
++	 * (their height is the panel WIDTH), so no slot churn from apps.
++	 */
++	if (width == TB8703N_PANEL_W && height == TB8703N_PANEL_H)
++		drv_logi("TB8703N-M200: fullscreen alloc fmt=%08x use=%llx mod=%llx\n", format,
++			 (unsigned long long)bo->meta.use_flags, (unsigned long long)modifier);
++
++	if (!(bo->meta.use_flags & BO_USE_TB8703N_FB) &&
++	    (bo->meta.use_flags & BO_USE_SCANOUT) && !(bo->meta.use_flags & BO_USE_SW_MASK) &&
++	    modifier == DRM_FORMAT_MOD_LINEAR &&
++	    (format == DRM_FORMAT_ABGR8888 || format == DRM_FORMAT_XBGR8888) &&
++	    ((width == TB8703N_PANEL_W && height <= TB8703N_PANEL_H) ||
++	     (width > TB8703N_PANEL_W && height == TB8703N_PANEL_H &&
++	      bo->meta.total_size <= 2u * TB8703N_FB_SLOT_SIZE)) &&
++	    !tb8703n_app_bo_create(bo)) {
++		bo->meta.format_modifier = DRM_FORMAT_MOD_LINEAR;
++		return 0;
++	}
++
+ 	req.flags = MSM_BO_WC | MSM_BO_SCANOUT;
+ 	req.size = bo->meta.total_size;
+ 
+diff --git a/tb8703n_gralloc_probe.cpp b/tb8703n_gralloc_probe.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1da7da79769300a00db275de75aac6bf63de347b
+--- /dev/null
++++ b/tb8703n_gralloc_probe.cpp
+@@ -0,0 +1,55 @@
++#include <cutils/properties.h>
++#include <dlfcn.h>
++#include <errno.h>
++#include <hardware/gralloc.h>
++#include <hardware/hardware.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <vndksupport/linker.h>
++
++namespace {
++
++constexpr char kModulePath[] = "/vendor/lib64/hw/gralloc.msm8953.so";
++
++void print_property(const char* name) {
++    char value[PROPERTY_VALUE_MAX] = {};
++    property_get(name, value, "");
++    printf("property %s=%s\n", name, value);
++}
++
++}  // namespace
++
++int main() {
++    print_property("ro.hardware.gralloc");
++    print_property("ro.hardware");
++    print_property("ro.product.board");
++    print_property("ro.board.platform");
++
++    char resolved[PATH_MAX] = {};
++    errno = 0;
++    const char* real = realpath(kModulePath, resolved);
++    printf("module path=%s realpath=%s access=%d errno=%d (%s)\n", kModulePath,
++           real ? real : "<failed>", access(kModulePath, R_OK), errno, strerror(errno));
++
++    const hw_module_t* module = nullptr;
++    int rc = hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &module);
++    printf("hw_get_module rc=%d module=%p\n", rc, static_cast<const void*>(module));
++
++    dlerror();
++    void* handle = android_load_sphal_library(kModulePath, RTLD_NOW | RTLD_LOCAL);
++    const char* error = dlerror();
++    printf("android_load_sphal_library handle=%p dlerror=%s\n", handle,
++           error ? error : "<none>");
++    if (handle) {
++        dlerror();
++        void* hmi = dlsym(handle, HAL_MODULE_INFO_SYM_AS_STR);
++        error = dlerror();
++        printf("dlsym HMI=%p dlerror=%s\n", hmi, error ? error : "<none>");
++        android_unload_sphal_library(handle);
++    }
++
++    return rc == 0 && handle ? 0 : 1;
++}

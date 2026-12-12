@@ -1,0 +1,301 @@
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/controllers/QuotaController.java b/apex/jobscheduler/service/java/com/android/server/job/controllers/QuotaController.java
+index 6dd7521e4d435fb5a71ed0e9d5720eb56184cc92..2882f99590f8ba7257b252330ba2c3b32681884a 100644
+--- a/apex/jobscheduler/service/java/com/android/server/job/controllers/QuotaController.java
++++ b/apex/jobscheduler/service/java/com/android/server/job/controllers/QuotaController.java
+@@ -627,9 +627,12 @@ public final class QuotaController extends StateController {
+ 
+     @Override
+     public void onSystemServicesReady() {
+-        synchronized (mLock) {
+-            cacheInstallerPackagesLocked(UserHandle.USER_SYSTEM);
+-        }
++        mHandler.post(() -> {
++            Slog.i(TAG, "Caching installer packages asynchronously");
++            synchronized (mLock) {
++                cacheInstallerPackagesLocked(UserHandle.USER_SYSTEM);
++            }
++        });
+     }
+ 
+     @Override
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/policy/FlashlightControllerImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/policy/FlashlightControllerImpl.java
+index 615cc74ef5e4f0c853237d6dc4bfa4a1cfafd300..697f1757ba4f32010d6cacbbb0f02e80b4056ea2 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/policy/FlashlightControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/policy/FlashlightControllerImpl.java
+@@ -35,8 +35,12 @@ import com.android.systemui.dagger.qualifiers.Background;
+ import com.android.systemui.dump.DumpManager;
+ import com.android.systemui.util.settings.SecureSettings;
+ 
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
+ import java.io.PrintWriter;
+ import java.lang.ref.WeakReference;
++import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.concurrent.Executor;
+ import java.util.concurrent.atomic.AtomicBoolean;
+@@ -60,6 +64,18 @@ public class FlashlightControllerImpl implements FlashlightController {
+     private static final String ACTION_FLASHLIGHT_CHANGED =
+         "com.android.settings.flashlight.action.FLASHLIGHT_CHANGED";
+ 
++    // TB8703N-M230: sysfs LED-class torch fallback.  On this mainline bringup
++    // the camera HAL is deliberately absent (SPEC-CAMERA-01 NEGATIVE), so
++    // CameraManager exposes no camera and the CameraManager.setTorchMode()
++    // path can never work.  The M229 kernel driver exposes the PMI8950 torch
++    // as /sys/class/leds/led:torch_0; when no flash-capable camera exists but
++    // that LED node is writable (init chmods it), drive the torch directly.
++    private static final String SYSFS_TORCH_BRIGHTNESS =
++            "/sys/class/leds/led:torch_0/brightness";
++    // Stock 4.9 torch operating point: level 9 = 120 mA.
++    private static final String SYSFS_TORCH_ON_LEVEL = "9";
++    private static final String SYSFS_TORCH_OFF_LEVEL = "0";
++
+     private final CameraManager mCameraManager;
+     private final Executor mExecutor;
+     private final SecureSettings mSecureSettings;
+@@ -75,6 +91,9 @@ public class FlashlightControllerImpl implements FlashlightController {
+     private boolean mFlashlightEnabled;
+     @GuardedBy("this")
+     private boolean mTorchAvailable;
++    /** TB8703N-M230: true when driving the sysfs LED instead of CameraManager. */
++    @GuardedBy("this")
++    private boolean mSysfsTorchMode;
+ 
+     private final AtomicReference<String> mCameraId;
+     private final AtomicBoolean mInitted = new AtomicBoolean(false);
+@@ -109,15 +128,66 @@ public class FlashlightControllerImpl implements FlashlightController {
+     @WorkerThread
+     private void tryInitCamera() {
+         if (!mHasFlashlight || mCameraId.get() != null) return;
++        synchronized (this) {
++            if (mSysfsTorchMode) return;
++        }
+         try {
+             mCameraId.set(getCameraId());
+         } catch (Throwable e) {
+             Log.e(TAG, "Couldn't initialize.", e);
++            tryInitSysfsTorch();
+             return;
+         }
+ 
+         if (mCameraId.get() != null) {
+             mCameraManager.registerTorchCallback(mExecutor, mTorchCallback);
++        } else {
++            tryInitSysfsTorch();
++        }
++    }
++
++    /**
++     * TB8703N-M230: engage the sysfs LED torch backend when no flash-capable
++     * camera exists.  Availability flips to true so the QS tile (both legacy
++     * and qs_new_tiles pipelines go through this controller) becomes usable.
++     */
++    @WorkerThread
++    private void tryInitSysfsTorch() {
++        File f = new File(SYSFS_TORCH_BRIGHTNESS);
++        if (!f.canWrite()) {
++            if (DEBUG) Log.d(TAG, "sysfs torch not writable/present: " + f);
++            return;
++        }
++        synchronized (this) {
++            if (mSysfsTorchMode) return;
++            mSysfsTorchMode = true;
++            mTorchAvailable = true;
++        }
++        Log.i(TAG, "TB8703N-M230: sysfs torch fallback engaged (" + f + ")");
++        mSecureSettings.putInt(Settings.Secure.FLASHLIGHT_AVAILABLE, 1);
++        dispatchAvailabilityChanged(true);
++    }
++
++    /** TB8703N-M230: worker-thread write of the LED brightness level. */
++    @WorkerThread
++    private void setSysfsTorch(boolean enabled) {
++        boolean changed = false;
++        try (FileOutputStream out = new FileOutputStream(SYSFS_TORCH_BRIGHTNESS)) {
++            out.write((enabled ? SYSFS_TORCH_ON_LEVEL : SYSFS_TORCH_OFF_LEVEL)
++                    .getBytes(StandardCharsets.UTF_8));
++            synchronized (this) {
++                changed = mFlashlightEnabled != enabled;
++                mFlashlightEnabled = enabled;
++            }
++        } catch (IOException e) {
++            Log.e(TAG, "TB8703N-M230: sysfs torch write failed", e);
++            dispatchError();
++            return;
++        }
++        if (changed) {
++            if (DEBUG) Log.d(TAG, "TB8703N-M230: sysfs torch -> " + enabled);
++            mSecureSettings.putInt(Secure.FLASHLIGHT_ENABLED, enabled ? 1 : 0);
++            dispatchModeChanged(enabled);
+         }
+     }
+ 
+@@ -127,7 +197,17 @@ public class FlashlightControllerImpl implements FlashlightController {
+             mExecutor.execute(this::tryInitCamera);
+         }
+         mExecutor.execute(() -> {
+-            if (mCameraId.get() == null) return;
++            if (mCameraId.get() == null) {
++                // TB8703N-M230: no camera => drive the sysfs LED backend.
++                boolean sysfs;
++                synchronized (this) {
++                    sysfs = mSysfsTorchMode;
++                }
++                if (sysfs) {
++                    setSysfsTorch(enabled);
++                }
++                return;
++            }
+             synchronized (this) {
+                 if (mFlashlightEnabled != enabled) {
+                     try {
+@@ -293,5 +373,7 @@ public class FlashlightControllerImpl implements FlashlightController {
+         pw.println(mFlashlightEnabled);
+         pw.print("  mTorchAvailable=");
+         pw.println(mTorchAvailable);
++        pw.print("  mSysfsTorchMode=");
++        pw.println(mSysfsTorchMode);
+     }
+ }
+diff --git a/services/core/java/com/android/server/media/projection/MediaProjectionManagerService.java b/services/core/java/com/android/server/media/projection/MediaProjectionManagerService.java
+index 34a6cb951d464109b3a846b17cd16e6ad8e46bf4..c780703c93101add5e081202cf540fa2c0646c45 100644
+--- a/services/core/java/com/android/server/media/projection/MediaProjectionManagerService.java
++++ b/services/core/java/com/android/server/media/projection/MediaProjectionManagerService.java
+@@ -70,6 +70,7 @@ import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.PermissionEnforcer;
+ import android.os.RemoteException;
++import android.os.ServiceManager;
+ import android.os.SystemClock;
+ import android.os.UserHandle;
+ import android.util.ArrayMap;
+@@ -139,8 +140,8 @@ public final class MediaProjectionManagerService extends SystemService
+     private final WindowManagerInternal mWmInternal;
+ 
+ 
+-    private final MediaRouter mMediaRouter;
+-    private final MediaRouterCallback mMediaRouterCallback;
++    @Nullable private final MediaRouter mMediaRouter;
++    @Nullable private final MediaRouterCallback mMediaRouterCallback;
+     private final MediaProjectionMetricsLogger mMediaProjectionMetricsLogger;
+     private final MediaProjectionStopController mMediaProjectionStopController;
+     private MediaRouter.RouteInfo mMediaRouteInfo;
+@@ -169,8 +170,14 @@ public final class MediaProjectionManagerService extends SystemService
+         mActivityManagerInternal = LocalServices.getService(ActivityManagerInternal.class);
+         mPackageManager = mContext.getPackageManager();
+         mWmInternal = LocalServices.getService(WindowManagerInternal.class);
+-        mMediaRouter = (MediaRouter) mContext.getSystemService(Context.MEDIA_ROUTER_SERVICE);
+-        mMediaRouterCallback = new MediaRouterCallback();
++        if (ServiceManager.checkService("media.audio_policy") != null) {
++            mMediaRouter = (MediaRouter) mContext.getSystemService(Context.MEDIA_ROUTER_SERVICE);
++            mMediaRouterCallback = new MediaRouterCallback();
++        } else {
++            Slog.w(TAG, "AudioPolicyService unavailable; disabling media route integration");
++            mMediaRouter = null;
++            mMediaRouterCallback = null;
++        }
+         mMediaProjectionMetricsLogger = injector.mediaProjectionMetricsLogger(context);
+         mMediaProjectionStopController = new MediaProjectionStopController(context,
+                 this::maybeStopMediaProjection);
+@@ -249,8 +256,10 @@ public final class MediaProjectionManagerService extends SystemService
+     public void onStart() {
+         publishBinderService(Context.MEDIA_PROJECTION_SERVICE, new BinderService(mContext),
+                 false /*allowIsolated*/);
+-        mMediaRouter.addCallback(MediaRouter.ROUTE_TYPE_REMOTE_DISPLAY, mMediaRouterCallback,
+-                MediaRouter.CALLBACK_FLAG_PASSIVE_DISCOVERY);
++        if (mMediaRouter != null) {
++            mMediaRouter.addCallback(MediaRouter.ROUTE_TYPE_REMOTE_DISPLAY, mMediaRouterCallback,
++                    MediaRouter.CALLBACK_FLAG_PASSIVE_DISCOVERY);
++        }
+         if (REQUIRE_FG_SERVICE_FOR_PROJECTION) {
+             mActivityManagerInternal.registerProcessObserver(new IProcessObserver.Stub() {
+                 @Override
+@@ -279,7 +288,9 @@ public final class MediaProjectionManagerService extends SystemService
+ 
+     @Override
+     public void onUserSwitching(@Nullable TargetUser from, @NonNull TargetUser to) {
+-        mMediaRouter.rebindAsUser(to.getUserIdentifier());
++        if (mMediaRouter != null) {
++            mMediaRouter.rebindAsUser(to.getUserIdentifier());
++        }
+         synchronized (mLock) {
+             if (mProjectionGrant != null) {
+                 Slog.d(TAG, "Content Recording: Stopped MediaProjection due to user switching");
+@@ -332,7 +343,7 @@ public final class MediaProjectionManagerService extends SystemService
+                     + "incoming projection");
+             mProjectionGrant.stop(StopReason.STOP_NEW_PROJECTION);
+         }
+-        if (mMediaRouteInfo != null) {
++        if (mMediaRouteInfo != null && mMediaRouter != null) {
+             mMediaRouter.getFallbackRoute().select();
+         }
+         mProjectionToken = projection.asBinder();
+diff --git a/services/core/java/com/android/server/pm/UserDataPreparer.java b/services/core/java/com/android/server/pm/UserDataPreparer.java
+index 04ce4e692fefa6341bceb36eb92d89b780936285..3755c263e4749c22d401ebc7161b4f5025ad8777 100644
+--- a/services/core/java/com/android/server/pm/UserDataPreparer.java
++++ b/services/core/java/com/android/server/pm/UserDataPreparer.java
+@@ -368,7 +368,13 @@ class UserDataPreparer {
+                 throw new IOException("Bad serial number: " + serial);
+             }
+         } catch (ErrnoException e) {
+-            if (e.errno == OsConstants.ENODATA) {
++            if (e.errno == OsConstants.ENODATA
++                    || (SystemProperties.getBoolean("ro.boot.m32_tmpfs_data", false)
++                    && (e.errno == OsConstants.ENOTSUP
++                    || e.errno == OsConstants.EOPNOTSUPP))) {
++                if (e.errno != OsConstants.ENODATA) {
++                    Slog.w(TAG, "Serial xattr unsupported on diagnostic tmpfs data: " + file);
++                }
+                 return -1;
+             } else {
+                 throw e.rethrowAsIOException();
+diff --git a/services/core/java/com/android/server/pm/UserManagerService.java b/services/core/java/com/android/server/pm/UserManagerService.java
+index e1e8fc231dda458f11197d3d96148dea9c3a7ed1..64c97116946035313784e1d086b1b26193f4627d 100644
+--- a/services/core/java/com/android/server/pm/UserManagerService.java
++++ b/services/core/java/com/android/server/pm/UserManagerService.java
+@@ -1161,7 +1161,12 @@ public class UserManagerService extends IUserManager.Stub {
+         showHsumNotificationIfNeeded();
+ 
+         if (UserManagerInternal.shouldShowNotificationForBackgroundUserSounds()) {
+-            new BackgroundUserSoundNotifier(mContext);
++            if (ServiceManager.checkService("media.audio_policy") != null) {
++                new BackgroundUserSoundNotifier(mContext);
++            } else {
++                Slog.w(LOG_TAG, "AudioPolicyService unavailable; skipping background user sound "
++                        + "notifications");
++            }
+         }
+     }
+ 
+diff --git a/services/core/jni/com_android_server_soundtrigger_middleware_ExternalCaptureStateTracker.cpp b/services/core/jni/com_android_server_soundtrigger_middleware_ExternalCaptureStateTracker.cpp
+index ae6cb187fa47e9d1fa1d248472c7db4432cc50d6..0908ce073fa1eb19f614359b37c720544ec65de6 100644
+--- a/services/core/jni/com_android_server_soundtrigger_middleware_ExternalCaptureStateTracker.cpp
++++ b/services/core/jni/com_android_server_soundtrigger_middleware_ExternalCaptureStateTracker.cpp
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include <sstream>
++#include <unistd.h>
+ 
+ #define LOG_TAG "ExternalCaptureStateTracker"
+ 
+@@ -70,9 +71,15 @@ private:
+ 
+ void connect(JNIEnv* env, jobject obj) {
+     sp<AudioSystem::CaptureStateListener> listener(new Listener(env, obj));
+-    status_t status =
+-        AudioSystem::registerSoundTriggerCaptureStateListener(listener);
+-    LOG_ALWAYS_FATAL_IF(status != NO_ERROR);
++    while (true) {
++        status_t status =
++            AudioSystem::registerSoundTriggerCaptureStateListener(listener);
++        if (status == NO_ERROR) {
++            return;
++        }
++        ALOGW("Audio policy service unavailable (%d), retrying", status);
++        sleep(1);
++    }
+ }
+ 
+ const JNINativeMethod gMethods[] = {

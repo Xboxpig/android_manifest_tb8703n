@@ -1,0 +1,159 @@
+diff --git a/aconfig/bp2a/com.android.launcher3/all_apps_blur_flag_values.textproto b/aconfig/bp2a/com.android.launcher3/all_apps_blur_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..b49a905946a389305466e7987e0d83b5d93cd3b0
+--- /dev/null
++++ b/aconfig/bp2a/com.android.launcher3/all_apps_blur_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.launcher3"
++  name: "all_apps_blur"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.launcher3/enable_contrast_tiles_flag_values.textproto b/aconfig/bp2a/com.android.launcher3/enable_contrast_tiles_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f3b325b17551076aec315b7b17c538fb3e15ae3
+--- /dev/null
++++ b/aconfig/bp2a/com.android.launcher3/enable_contrast_tiles_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.launcher3"
++  name: "enable_contrast_tiles"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.launcher3/enable_launcher_icon_shapes_flag_values.textproto b/aconfig/bp2a/com.android.launcher3/enable_launcher_icon_shapes_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b4a1516fa4644f8cc9fcb0e80f9f70ac5654ee9
+--- /dev/null
++++ b/aconfig/bp2a/com.android.launcher3/enable_launcher_icon_shapes_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.launcher3"
++  name: "enable_launcher_icon_shapes"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.launcher3/enable_launcher_visual_refresh_flag_values.textproto b/aconfig/bp2a/com.android.launcher3/enable_launcher_visual_refresh_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b120f4bd9e8710f4f3fd36e9a0bd2a1bf7e28af
+--- /dev/null
++++ b/aconfig/bp2a/com.android.launcher3/enable_launcher_visual_refresh_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.launcher3"
++  name: "enable_launcher_visual_refresh"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.launcher3/predictive_back_to_home_blur_flag_values.textproto b/aconfig/bp2a/com.android.launcher3/predictive_back_to_home_blur_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..f166efc1ec94c5a540bc64efb1e2eca1e0c7dfc1
+--- /dev/null
++++ b/aconfig/bp2a/com.android.launcher3/predictive_back_to_home_blur_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.launcher3"
++  name: "predictive_back_to_home_blur"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.settingslib.widget.theme.flags/Android.bp b/aconfig/bp2a/com.android.settingslib.widget.theme.flags/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f1b73820621bf4480d3e11b97b2e17f2393b252
+--- /dev/null
++++ b/aconfig/bp2a/com.android.settingslib.widget.theme.flags/Android.bp
+@@ -0,0 +1,21 @@
++// Copyright 2025 Google Inc. All rights reserved.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++aconfig_values {
++  name: "aconfig-values-platform_build_release-bp2a-com.android.settingslib.widget.theme.flags-all",
++  package: "com.android.settingslib.widget.theme.flags",
++  srcs: [
++    "*_flag_values.textproto",
++  ]
++}
+diff --git a/aconfig/bp2a/com.android.settingslib.widget.theme.flags/is_expressive_design_enabled_flag_values.textproto b/aconfig/bp2a/com.android.settingslib.widget.theme.flags/is_expressive_design_enabled_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ef01695d29f2160ddb030679461ffb4fa43e4bd
+--- /dev/null
++++ b/aconfig/bp2a/com.android.settingslib.widget.theme.flags/is_expressive_design_enabled_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.settingslib.widget.theme.flags"
++  name: "is_expressive_design_enabled"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.systemui/bouncer_ui_revamp_flag_values.textproto b/aconfig/bp2a/com.android.systemui/bouncer_ui_revamp_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ca2f3e293b70a689f3fad625c7425b790c2a7f6
+--- /dev/null
++++ b/aconfig/bp2a/com.android.systemui/bouncer_ui_revamp_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "bouncer_ui_revamp"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.systemui/notification_shade_blur_flag_values.textproto b/aconfig/bp2a/com.android.systemui/notification_shade_blur_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bb47be26c83372685dc1f9dcd66cf9e9d33f95a
+--- /dev/null
++++ b/aconfig/bp2a/com.android.systemui/notification_shade_blur_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "notification_shade_blur"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.systemui/qs_new_tiles_flag_values.textproto b/aconfig/bp2a/com.android.systemui/qs_new_tiles_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cefb413b59123da7074d7da5093cff9b91cdee6
+--- /dev/null
++++ b/aconfig/bp2a/com.android.systemui/qs_new_tiles_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "qs_new_tiles"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.systemui/qs_ui_refactor_compose_fragment_flag_values.textproto b/aconfig/bp2a/com.android.systemui/qs_ui_refactor_compose_fragment_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..80319a020ade165fcdb42d4af07f16694bd2f8a5
+--- /dev/null
++++ b/aconfig/bp2a/com.android.systemui/qs_ui_refactor_compose_fragment_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "qs_ui_refactor_compose_fragment"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/aconfig/bp2a/com.android.systemui/qs_ui_refactor_flag_values.textproto b/aconfig/bp2a/com.android.systemui/qs_ui_refactor_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..3515f8de8e85851cba8aa35a66c1e5a50cb955f4
+--- /dev/null
++++ b/aconfig/bp2a/com.android.systemui/qs_ui_refactor_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "qs_ui_refactor"
++  state: ENABLED
++  permission: READ_ONLY
++}

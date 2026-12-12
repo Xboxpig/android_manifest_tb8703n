@@ -1,0 +1,134 @@
+diff --git a/keystore2/src/keystore2_main.rs b/keystore2/src/keystore2_main.rs
+index e08a5f28052ef590255f2e05f60224b9ff9de3ac..1c1e5bb445b67a52b76b44d8be504ed1c3268000 100644
+--- a/keystore2/src/keystore2_main.rs
++++ b/keystore2/src/keystore2_main.rs
+@@ -25,7 +25,14 @@ use keystore2::{authorization::AuthorizationManager, id_rotation::IdRotationStat
+ use legacykeystore::LegacyKeystore;
+ use log::{error, info};
+ use rusqlite::trace as sqlite_trace;
+-use std::{os::raw::c_int, panic, path::Path, sync::mpsc::channel};
++use std::{
++    fs::OpenOptions,
++    io::Write,
++    os::raw::c_int,
++    panic,
++    path::Path,
++    sync::mpsc::channel,
++};
+ 
+ static KS2_SERVICE_NAME: &str = "android.system.keystore2.IKeystoreService/default";
+ static APC_SERVICE_NAME: &str = "android.security.apc";
+@@ -34,8 +41,15 @@ static METRICS_SERVICE_NAME: &str = "android.security.metrics";
+ static USER_MANAGER_SERVICE_NAME: &str = "android.security.maintenance";
+ static LEGACY_KEYSTORE_SERVICE_NAME: &str = "android.security.legacykeystore";
+ 
++fn kmsg_stage(stage: &str) {
++    if let Ok(mut kmsg) = OpenOptions::new().write(true).open("/dev/kmsg_debug") {
++        let _ = writeln!(kmsg, "TB8703N-KS2: {stage}");
++    }
++}
++
+ /// Keystore 2.0 takes one argument which is a path indicating its designated working directory.
+ fn main() {
++    kmsg_stage("main entry");
+     // Initialize android logging.
+     android_logger::init_once(
+         android_logger::Config::default()
+@@ -75,11 +89,13 @@ fn main() {
+ 
+     // Write/update keystore.crash_count system property.
+     metrics_store::update_keystore_crash_sysprop();
++    kmsg_stage("crash property updated");
+ 
+     // Send KeyMint module information for attestations.
+     // Note that the information should be sent before code from modules starts running.
+     // (This is guaranteed by waiting for `keystore.module_hash.sent` == true during device boot.)
+     Maintenance::check_send_module_info();
++    kmsg_stage("module-info dispatch returned");
+ 
+     // Keystore 2.0 cannot change to the database directory (typically /data/misc/keystore) on
+     // startup as Keystore 1.0 did because Keystore 2.0 is intended to run much earlier than
+@@ -89,6 +105,7 @@ fn main() {
+         let db_path = Path::new(&dir);
+         *keystore2::globals::DB_PATH.write().expect("Could not lock DB_PATH.") =
+             db_path.to_path_buf();
++        kmsg_stage("database path configured");
+         IdRotationState::new(db_path)
+     } else {
+         panic!("Must specify a database directory.");
+@@ -97,20 +114,27 @@ fn main() {
+     let (confirmation_token_sender, confirmation_token_receiver) = channel();
+ 
+     ENFORCEMENTS.install_confirmation_token_receiver(confirmation_token_receiver);
++    kmsg_stage("confirmation receiver installed");
+ 
+     std::thread::spawn(keystore2::globals::await_boot_completed);
+     entropy::register_feeder();
++    kmsg_stage("entropy feeder registered");
+     shared_secret_negotiation::perform_shared_secret_negotiation();
++    kmsg_stage("shared-secret thread dispatched");
+ 
+     info!("Starting thread pool now.");
+     binder::ProcessState::start_thread_pool();
++    kmsg_stage("binder thread pool started");
+ 
++    kmsg_stage("creating keystore service");
+     let ks_service = KeystoreService::new_native_binder(id_rotation_state).unwrap_or_else(|e| {
+         panic!("Failed to create service {} because of {:?}.", KS2_SERVICE_NAME, e);
+     });
++    kmsg_stage("keystore service created");
+     binder::add_service(KS2_SERVICE_NAME, ks_service.as_binder()).unwrap_or_else(|e| {
+         panic!("Failed to register service {} because of {:?}.", KS2_SERVICE_NAME, e);
+     });
++    kmsg_stage("keystore service registered");
+ 
+     let apc_service =
+         ApcManager::new_native_binder(confirmation_token_sender).unwrap_or_else(|e| {
+@@ -119,6 +143,7 @@ fn main() {
+     binder::add_service(APC_SERVICE_NAME, apc_service.as_binder()).unwrap_or_else(|e| {
+         panic!("Failed to register service {} because of {:?}.", APC_SERVICE_NAME, e);
+     });
++    kmsg_stage("APC service registered");
+ 
+     let authorization_service = AuthorizationManager::new_native_binder().unwrap_or_else(|e| {
+         panic!("Failed to create service {} because of {:?}.", AUTHORIZATION_SERVICE_NAME, e);
+@@ -127,11 +152,15 @@ fn main() {
+         .unwrap_or_else(|e| {
+             panic!("Failed to register service {} because of {:?}.", AUTHORIZATION_SERVICE_NAME, e);
+         });
++    kmsg_stage("authorization service registered");
+ 
++    kmsg_stage("creating legacy keystore service");
+     let (delete_listener, legacykeystore) = LegacyKeystore::new_native_binder(
+         &keystore2::globals::DB_PATH.read().expect("Could not get DB_PATH."),
+     );
++    kmsg_stage("legacy keystore service created");
+ 
++    kmsg_stage("creating maintenance service");
+     let maintenance_service = Maintenance::new_native_binder(delete_listener).unwrap_or_else(|e| {
+         panic!("Failed to create service {} because of {:?}.", USER_MANAGER_SERVICE_NAME, e);
+     });
+@@ -140,6 +169,7 @@ fn main() {
+             panic!("Failed to register service {} because of {:?}.", USER_MANAGER_SERVICE_NAME, e);
+         },
+     );
++    kmsg_stage("maintenance service registered");
+ 
+     let metrics_service = Metrics::new_native_binder().unwrap_or_else(|e| {
+         panic!("Failed to create service {} because of {:?}.", METRICS_SERVICE_NAME, e);
+@@ -147,6 +177,7 @@ fn main() {
+     binder::add_service(METRICS_SERVICE_NAME, metrics_service.as_binder()).unwrap_or_else(|e| {
+         panic!("Failed to register service {} because of {:?}.", METRICS_SERVICE_NAME, e);
+     });
++    kmsg_stage("metrics service registered");
+ 
+     binder::add_service(LEGACY_KEYSTORE_SERVICE_NAME, legacykeystore.as_binder()).unwrap_or_else(
+         |e| {
+@@ -156,6 +187,7 @@ fn main() {
+             );
+         },
+     );
++    kmsg_stage("legacy keystore service registered");
+ 
+     info!("Successfully registered Keystore 2.0 service.");
+ 

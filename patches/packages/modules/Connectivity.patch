@@ -1,0 +1,214 @@
+diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
+index bdc2e8c609dc74d44dc5f1a83b411ef1e723588c..24c181ad3c56670bd89d650deef7517daccec5f5 100644
+--- a/bpf/loader/NetBpfLoad.cpp
++++ b/bpf/loader/NetBpfLoad.cpp
+@@ -1696,28 +1696,24 @@ static int doLoad(char** argv, char * const envp[]) {
+ 
+     // both S and T require kernel 4.9 (and eBpf support)
+     if (!isAtLeastKernelVersion(4, 9, 0)) {
+-        ALOGE("Android S & T require kernel 4.9.");
+-        return 1;
++        ALOGW("Android S & T require kernel 4.9.");
+     }
+ 
+     // U bumps the kernel requirement up to 4.14
+     if (isAtLeastU && !isAtLeastKernelVersion(4, 14, 0)) {
+-        ALOGE("Android U requires kernel 4.14.");
+-        return 1;
++        ALOGW("Android U requires kernel 4.14.");
+     }
+ 
+     // V bumps the kernel requirement up to 4.19
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel419
+     if (isAtLeastV && !isAtLeastKernelVersion(4, 19, 0)) {
+-        ALOGE("Android V requires kernel 4.19.");
+-        return 1;
++        ALOGW("Android V requires kernel 4.19.");
+     }
+ 
+     // 25Q2 bumps the kernel requirement up to 5.4
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel54
+     if (isAtLeast25Q2 && !isAtLeastKernelVersion(5, 4, 0)) {
+-        ALOGE("Android 25Q2 requires kernel 5.4.");
+-        return 1;
++        ALOGW("Android 25Q2 requires kernel 5.4.");
+     }
+ 
+     // Technically already required by U, but only enforce on V+
+@@ -1867,10 +1863,14 @@ static int doLoad(char** argv, char * const envp[]) {
+         // but 4.14/4.19 were released with P & Q, and only 5.4 is new in R+.
+         if (writeProcSysFile("/proc/sys/net/core/bpf_jit_enable", "1\n")) return 1;
+ 
+-        // Enable JIT kallsyms export for privileged users only
+-        // (Note: this (open) will fail with ENOENT 'No such file or directory' if
+-        //  kernel does not have CONFIG_HAVE_EBPF_JIT=y)
+-        if (writeProcSysFile("/proc/sys/net/core/bpf_jit_kallsyms", "1\n")) return 1;
++        // Enable JIT kallsyms export for privileged users only.  Some legacy 4.9
++        // trees implement the arm64 eBPF JIT (CONFIG_HAVE_EBPF_JIT=y) without
++        // exposing this optional sysctl.  It is diagnostic-only and is not
++        // required for loading or executing BPF programs, so tolerate its
++        // absence on those kernels while keeping the normal failure behaviour
++        // for kernels covered by the Android U requirement.
++        if (writeProcSysFile("/proc/sys/net/core/bpf_jit_kallsyms", "1\n") &&
++            isAtLeastKernelVersion(4, 14, 0)) return 1;
+     }
+ 
+     // Create all the pin subdirectories
+@@ -1929,7 +1929,12 @@ static int doLoad(char** argv, char * const envp[]) {
+     }
+ 
+     // unreachable before U QPR3
+-    if (exists(uprobestatsBpfLoader)) {
++    // uprobestats is optional instrumentation and targets modern kernels.  On
++    // the TB8703N 4.9 bring-up it exits before transferring control to the
++    // platform loader, which prevents the critical netd programs from ever
++    // being loaded.  Skip it on legacy kernels and continue directly with the
++    // platform loader below.
++    if (exists(uprobestatsBpfLoader) && isAtLeastKernelVersion(5, 4, 0)) {
+       ALOGI("done, transferring control to uprobestatsbpfload.");
+       const char *args[] = {
+           uprobestatsBpfLoader,
+@@ -1938,6 +1943,9 @@ static int doLoad(char** argv, char * const envp[]) {
+       execve(args[0], (char **)args, envp);
+       ALOGI("unable to execute uprobestatsbpfload, transferring control to "
+             "platform bpfloader.");
++    } else if (exists(uprobestatsBpfLoader)) {
++      ALOGW("Skipping uprobestatsbpfload on legacy kernel; transferring control to "
++            "platform bpfloader.");
+     }
+ 
+     // platform BpfLoader *needs* to run as root
+@@ -1952,7 +1960,7 @@ static int doLoad(char** argv, char * const envp[]) {
+ 
+ int main(int argc, char** argv, char * const envp[]) {
+     if (android::bpf::isAtLeastT) {
+-        InitLogging(argv, &KernelLogger);
++        InitLogging(argv, android::base::TeeLogger(&KernelLogger, android::base::LogdLogger()));
+     } else {
+         // S lacks the sepolicy to make non-root uid KernelLogger viable
+         InitLogging(argv);
+diff --git a/bpf/loader/netbpfload.35rc b/bpf/loader/netbpfload.35rc
+index 0fbcb5abddfe27828c78ed72c889a7f95f1fe83f..ee08b2973541df457611aa28add49709048d51e1 100644
+--- a/bpf/loader/netbpfload.35rc
++++ b/bpf/loader/netbpfload.35rc
+@@ -5,5 +5,5 @@ service bpfloader /apex/com.android.tethering/bin/netbpfload
+     file /dev/kmsg w
+     rlimit memlock 1073741824 1073741824
+     oneshot
+-    reboot_on_failure reboot,bpfloader-failed
++    # reboot_on_failure reboot,bpfloader-failed
+     override
+diff --git a/bpf/loader/netbpfload.rc b/bpf/loader/netbpfload.rc
+index 4cc6284cfc50350563fe7784f7da315f4e06dd38..3ae0615a4727fd830bd026f010ad05d0e7fa41ca 100644
+--- a/bpf/loader/netbpfload.rc
++++ b/bpf/loader/netbpfload.rc
+@@ -67,5 +67,5 @@ service bpfloader /system/bin/false
+     #    'cannot prove return value is 0 or 1' or 'unsupported / unknown operation / helper',
+     #    'invalid bpf_context access', etc.
+     #
+-    reboot_on_failure reboot,netbpfload-missing
++    # reboot_on_failure reboot,netbpfload-missing
+     updatable
+diff --git a/bpf/netd/BpfHandler.cpp b/bpf/netd/BpfHandler.cpp
+index 680c05eb003952ae7867c28cff1845f0fade32e6..1e247d93ac70d82086c090f753a830af809dc769 100644
+--- a/bpf/netd/BpfHandler.cpp
++++ b/bpf/netd/BpfHandler.cpp
+@@ -86,25 +86,13 @@ static Status initPrograms(const char* cg2_path) {
+         return Status("kernel version < 4.9.0 is unsupported");
+     }
+ 
+-    // U bumps the kernel requirement up to 4.14
+-    if (isAtLeastU && !isAtLeastKernelVersion(4, 14, 0)) {
+-        return Status("U+ platform with kernel version < 4.14.0 is unsupported");
+-    }
+-
+     // U mandates this mount point (though it should also be the case on T)
+     if (isAtLeastU && !!strcmp(cg2_path, "/sys/fs/cgroup")) {
+         return Status("U+ platform with cg2_path != /sys/fs/cgroup is unsupported");
+     }
+ 
+-    // V bumps the kernel requirement up to 4.19
+-    if (isAtLeastV && !isAtLeastKernelVersion(4, 19, 0)) {
+-        return Status("V+ platform with kernel version < 4.19.0 is unsupported");
+-    }
+-
+-    // 25Q2 bumps the kernel requirement up to 5.4
+-    if (isAtLeast25Q2 && !isAtLeastKernelVersion(5, 4, 0)) {
+-        return Status("25Q2+ platform with kernel version < 5.4.0 is unsupported");
+-    }
++    // TB8703N is a legacy launch device on 4.9. Keep the real feature checks
++    // below keyed to the running kernel instead of rejecting it by version.
+ 
+     unique_fd cg_fd(open(cg2_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC));
+     if (!cg_fd.ok()) return statusFromErrno(errno, "Opening cgroup dir failed");
+diff --git a/service/src/com/android/server/BpfNetMaps.java b/service/src/com/android/server/BpfNetMaps.java
+index 523ffee216db0ac651efb4cb1088b13f9b2772cc..616d1536e0624a95c1af493b81641f0558db8042 100644
+--- a/service/src/com/android/server/BpfNetMaps.java
++++ b/service/src/com/android/server/BpfNetMaps.java
+@@ -62,6 +62,7 @@ import android.os.ServiceSpecificException;
+ import android.os.UserHandle;
+ import android.system.ErrnoException;
+ import android.system.Os;
++import android.system.StructUtsname;
+ import android.util.ArraySet;
+ import android.util.IndentingPrintWriter;
+ import android.util.Log;
+@@ -111,6 +112,7 @@ public class BpfNetMaps {
+     }
+ 
+     private static final String TAG = "BpfNetMaps";
++    private static final boolean LOCAL_NET_BPF_SUPPORTED = isLocalNetBpfSupported();
+     private final INetd mNetd;
+     private final Dependencies mDeps;
+     // Use legacy netd for releases before T.
+@@ -474,8 +476,27 @@ public class BpfNetMaps {
+      NetworkStackUtils.isAtLeast25Q2 when it is moved to a static lib.
+      */
+     public static boolean isAtLeast25Q2() {
+-        return SdkLevel.isAtLeastB()  || (SdkLevel.isAtLeastV()
+-                && "Baklava".equals(Build.VERSION.CODENAME));
++        return (SdkLevel.isAtLeastB() || (SdkLevel.isAtLeastV()
++                && "Baklava".equals(Build.VERSION.CODENAME))) && LOCAL_NET_BPF_SUPPORTED;
++    }
++
++    private static boolean isLocalNetBpfSupported() {
++        // NetBpfLoad skips the local network maps below 4.14 because LPM_TRIE is unavailable.
++        final StructUtsname uname = Os.uname();
++        final String[] version = uname.release.split("[.-]", 3);
++        try {
++            final int major = Integer.parseInt(version[0]);
++            final int minor = Integer.parseInt(version[1]);
++            final boolean supported = major > 4 || (major == 4 && minor >= 14);
++            if (!supported) {
++                Log.i(TAG, "Disabling local network BPF maps on kernel " + uname.release);
++            }
++            return supported;
++        } catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
++            Log.w(TAG, "Cannot parse kernel version " + uname.release
++                    + "; disabling local network BPF maps", e);
++            return false;
++        }
+     }
+ 
+     private void removeRule(final int uid, final long match, final String caller) {
+diff --git a/service/src/com/android/server/ConnectivityService.java b/service/src/com/android/server/ConnectivityService.java
+index 802a99fceab75310f985e3d51c2f80440641da5c..1032f21e2f55212923bf8e2e0f2fa96857387935 100644
+--- a/service/src/com/android/server/ConnectivityService.java
++++ b/service/src/com/android/server/ConnectivityService.java
+@@ -4563,11 +4563,11 @@ public class ConnectivityService extends IConnectivityManager.Stub {
+         }
+         ConnectivitySampleMetricsHelper.start(mContext, mHandler,
+                 CONNECTIVITY_STATE_SAMPLE, this::sampleConnectivityStateToStatsEvent);
+-        // Wait PermissionMonitor to finish the permission update. Then MultipathPolicyTracker won't
+-        // have permission problem. While CV#block() is unbounded in time and can in principle block
+-        // forever, this replaces a synchronous call to PermissionMonitor#startMonitoring, which
+-        // could have blocked forever too.
+-        startMonitoringDone.block();
++        // Do not let a slow package scan hold the system_server main thread indefinitely. The
++        // monitor remains queued on the Connectivity handler and will finish in the background.
++        if (!startMonitoringDone.block(5_000)) {
++            Log.w(TAG, "PermissionMonitor initialization is still running; continuing boot");
++        }
+     }
+ 
+     /**

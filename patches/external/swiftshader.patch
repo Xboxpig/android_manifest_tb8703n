@@ -1,0 +1,14 @@
+diff --git a/src/Android.bp b/src/Android.bp
+index 3d56a27d479e0770ceea73e59af732b4bbdf4c55..7c3e75432f4e5d46820b8264ec155d259667b5ce 100644
+--- a/src/Android.bp
++++ b/src/Android.bp
+@@ -265,6 +265,9 @@ cc_defaults {
+ cc_library_shared {
+     name: "vulkan.pastel",
+ 
++    // M32 framebuffer bring-up injects only the 64-bit HAL into boot ramdisk.
++    compile_multilib: "64",
++
+     static_libs: [
+         "libswiftshadervk_llvm",
+         "libLLVM16_swiftshader",

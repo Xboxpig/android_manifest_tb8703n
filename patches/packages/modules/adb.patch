@@ -1,0 +1,80 @@
+diff --git a/daemon/main.cpp b/daemon/main.cpp
+index 13b5d8c226faa62bb7ee3e7473a9f8a575a694b2..501733e9d989da17f0049e0712661c36f55fc83e 100644
+--- a/daemon/main.cpp
++++ b/daemon/main.cpp
+@@ -30,6 +30,7 @@
+ #include <memory>
+ #include <vector>
+ 
++#include <android-base/file.h>
+ #include <android-base/logging.h>
+ #include <android-base/macros.h>
+ #include <android-base/properties.h>
+@@ -63,7 +64,22 @@
+ static const char* root_seclabel = nullptr;
+ static const char* tim_seclabel = nullptr;
+ 
++static bool tb8703n_diagnostic_root_adb() {
++    if (android::base::GetBoolProperty("ro.boot.m32az_root_adb", false)) {
++        return true;
++    }
++
++    std::string cmdline;
++    return android::base::ReadFileToString("/proc/cmdline", &cmdline) &&
++           cmdline.find("lk2nd.m32az=noauth-root-adb") != std::string::npos;
++}
++
+ static bool should_drop_privileges() {
++    if (tb8703n_diagnostic_root_adb()) {
++        LOG(WARNING) << "TB8703N M32AZ: retaining root privileges";
++        return false;
++    }
++
+     // The properties that affect `adb root` and `adb unroot` are ro.secure and
+     // ro.debuggable. In this context the names don't make the expected behavior
+     // particularly obvious.
+@@ -226,6 +242,10 @@ int adbd_main() {
+         auth_required &= android::base::GetBoolProperty("ro.adb.secure.recovery", true);
+ #endif
+     }
++    if (tb8703n_diagnostic_root_adb()) {
++        LOG(WARNING) << "TB8703N M32AZ: disabling ADB authentication";
++        auth_required = false;
++    }
+ #endif
+ 
+     // Our external storage path may be different than apps, since
+diff --git a/root/adb_root.rc b/root/adb_root.rc
+index 8c65c0b5c7bf6862d428051ee4694fc75b165304..08265d42114364d078b4ec2f53465d9765f9999a 100644
+--- a/root/adb_root.rc
++++ b/root/adb_root.rc
+@@ -5,3 +5,10 @@ service adb_root /system_ext/bin/adb_root
+ 
+ on post-fs-data
+     mkdir /data/adbroot 0700 root root
++
++# Legacy boot ramdisks can parse system_ext init fragments after class main
++# has already started. Start explicitly once Android reaches boot completion
++# so the adbroot binder service is registered on those devices too.
++on property:sys.boot_completed=1
++    mkdir /data/adbroot 0700 root root
++    start adb_root
+diff --git a/root/adbroot_service.cpp b/root/adbroot_service.cpp
+index 9e135d419b4127a91c88104a26881dd76746897e..0cb068b93c8b470c38225baecf8f7b0056927820 100644
+--- a/root/adbroot_service.cpp
++++ b/root/adbroot_service.cpp
+@@ -83,6 +83,14 @@ static inline bool isAutomotive(uid_t uid) {
+ }
+ 
+ ADBRootService::ADBRootService() : enabled_(false) {
++    std::string cmdline;
++    if (ReadFileToString("/proc/cmdline", &cmdline) &&
++        cmdline.find("androidboot.m32bo_host_key=1") != std::string::npos) {
++        enabled_ = true;
++        LOG(WARNING) << "M32BQ: diagnostic ADB root enabled by kernel command line";
++        return;
++    }
++
+     std::string buf;
+     if (ReadFileToString(kStoragePath + kEnabled, &buf)) {
+         enabled_ = Trim(buf) == "1";

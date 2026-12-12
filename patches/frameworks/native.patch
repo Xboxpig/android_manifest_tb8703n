@@ -1,0 +1,28 @@
+diff --git a/services/gpuservice/gpuwork/GpuWork.cpp b/services/gpuservice/gpuwork/GpuWork.cpp
+index 76287455373553581cc80bf1a3a5b7ac6e6e0b96..9e21e4fb7361e389fdbf026d2ee60e5497c50d39 100644
+--- a/services/gpuservice/gpuwork/GpuWork.cpp
++++ b/services/gpuservice/gpuwork/GpuWork.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include <android-base/stringprintf.h>
+ #include <binder/PermissionCache.h>
++#include <bpf/KernelUtils.h>
+ #include <bpf/WaitForProgsLoaded.h>
+ #include <libbpf.h>
+ #include <log/log.h>
+@@ -118,6 +119,15 @@ GpuWork::~GpuWork() {
+ }
+ 
+ void GpuWork::initialize() {
++    // BpfMap aborts when a pinned map is absent. GPU work maps rely on BPF
++    // map-info support and the gpu_work_period tracepoint, neither of which is
++    // available on the TB8703N's 4.9 kernel. This is optional statistics, so
++    // leave gpuservice running without it on pre-4.14 kernels.
++    if (!bpf::isAtLeastKernelVersion(4, 14, 0)) {
++        ALOGI("GPU work BPF is unavailable on this kernel; skipping GPU work statistics");
++        return;
++    }
++
+     // Workaround b/347947040 by allowing time for statsd / bpf setup.
+     std::this_thread::sleep_for(std::chrono::seconds(30));
+ 

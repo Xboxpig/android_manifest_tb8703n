@@ -1,0 +1,170 @@
+diff --git a/init/init.cpp b/init/init.cpp
+index de80807e01b274c330886a2d8e34ec6403e56e87..a0011538495c0af37fcbf4bf273356472a4677ec 100644
+--- a/init/init.cpp
++++ b/init/init.cpp
+@@ -958,6 +958,13 @@ static void StartSecondStageBootMonitor(int timeout_sec) {
+     monitor_thread.detach();
+ }
+ 
++static void M32Trace(const char* stage) {
++    int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
++    if (fd < 0) return;
++    dprintf(fd, "<6>M32TRACE: %s\n", stage);
++    close(fd);
++}
++
+ int SecondStageMain(int argc, char** argv) {
+     if (REBOOT_BOOTLOADER_ON_PANIC) {
+         InstallRebootSignalHandlers();
+@@ -1035,10 +1042,12 @@ int SecondStageMain(int argc, char** argv) {
+ 
+     // Mount extra filesystems required during second stage init
+     MountExtraFilesystems();
++    M32Trace("after MountExtraFilesystems");
+ 
+     // Now set up SELinux for second stage.
+     SelabelInitialize();
+     SelinuxRestoreContext();
++    M32Trace("after second-stage SELinux setup");
+ 
+     Epoll epoll;
+     if (auto result = epoll.Open(); !result.ok()) {
+@@ -1053,6 +1062,7 @@ int SecondStageMain(int argc, char** argv) {
+     InstallSignalFdHandler(&epoll);
+     InstallInitNotifier(&epoll);
+     StartPropertyService(&property_fd);
++    M32Trace("after StartPropertyService");
+ 
+     // If boot_timeout property has been set in a debug build, start the boot monitor
+     if (GetBoolProperty("ro.debuggable", false)) {
+@@ -1076,6 +1086,7 @@ int SecondStageMain(int argc, char** argv) {
+     MountHandler mount_handler(&epoll);
+     SetUsbController();
+     SetKernelVersion();
++    M32Trace("before SetupMountNamespaces");
+ 
+     const BuiltinFunctionMap& function_map = GetBuiltinFunctionMap();
+     Action::set_function_map(&function_map);
+@@ -1085,11 +1096,13 @@ int SecondStageMain(int argc, char** argv) {
+     }
+ 
+     InitializeSubcontext();
++    M32Trace("after InitializeSubcontext");
+ 
+     ActionManager& am = ActionManager::GetInstance();
+     ServiceList& sm = ServiceList::GetInstance();
+ 
+     LoadBootScripts(am, sm);
++    M32Trace("after LoadBootScripts");
+ 
+     // Turning this on and letting the INFO logging be discarded adds 0.2s to
+     // Nexus 9 boot time, so it's disabled by default.
+@@ -1145,11 +1158,12 @@ int SecondStageMain(int argc, char** argv) {
+     if (bootmode == "charger") {
+         am.QueueEventTrigger("charger");
+     } else {
+-        am.QueueEventTrigger("late-init");
++    am.QueueEventTrigger("late-init");
+     }
+ 
+     // Run all property triggers based on current state of the properties.
+     am.QueueBuiltinAction(queue_property_triggers_action, "queue_property_triggers");
++    M32Trace("after initial action queue");
+ 
+     // Restore prio before main loop
+     setpriority(PRIO_PROCESS, 0, 0);
+diff --git a/init/mount_namespace.cpp b/init/mount_namespace.cpp
+index 7918f23e9e82c71e9c69bcb13839014103f5382d..46e00fdcadc3609fc6a74e5d11fac5a56e061d07 100644
+--- a/init/mount_namespace.cpp
++++ b/init/mount_namespace.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <sys/mount.h>
+ 
++#include <cerrno>
+ #include <string>
+ #include <vector>
+ 
+@@ -33,19 +34,32 @@ namespace android {
+ namespace init {
+ namespace {
+ 
++static void M32NsTrace(const char* operation, const std::string& path, unsigned long flags,
++                       int error) {
++    int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
++    if (fd < 0) return;
++    dprintf(fd, "<6>M32NS: op=%s path=%s flags=0x%lx errno=%d\n", operation, path.c_str(), flags,
++            error);
++    close(fd);
++}
++
+ static bool BindMount(const std::string& source, const std::string& mount_point) {
+     if (mount(source.c_str(), mount_point.c_str(), nullptr, MS_BIND | MS_REC, nullptr) == -1) {
++        M32NsTrace("bind-failed", source + "->" + mount_point, MS_BIND | MS_REC, errno);
+         PLOG(ERROR) << "Failed to bind mount " << source;
+         return false;
+     }
++    M32NsTrace("bind-ok", source + "->" + mount_point, MS_BIND | MS_REC, 0);
+     return true;
+ }
+ 
+ static bool ChangeMount(const std::string& mount_point, unsigned long mountflags) {
+     if (mount(nullptr, mount_point.c_str(), nullptr, mountflags, nullptr) == -1) {
++        M32NsTrace("change-failed", mount_point, mountflags, errno);
+         PLOG(ERROR) << "Failed to remount " << mount_point << " as " << std::hex << mountflags;
+         return false;
+     }
++    M32NsTrace("change-ok", mount_point, mountflags, 0);
+     return true;
+ }
+ 
+@@ -153,16 +167,20 @@ bool SetupMountNamespaces() {
+         // Creating a new namespace by cloning, saving, and switching back to
+         // the original namespace.
+         if (unshare(CLONE_NEWNS) == -1) {
++            M32NsTrace("unshare-failed", "mount", CLONE_NEWNS, errno);
+             PLOG(ERROR) << "Cannot create mount namespace";
+             return false;
+         }
++        M32NsTrace("unshare-ok", "mount", CLONE_NEWNS, 0);
+         default_ns_fd.reset(OpenMountNamespace());
+         default_ns_id = GetMountNamespaceId();
+ 
+         if (setns(bootstrap_ns_fd.get(), CLONE_NEWNS) == -1) {
++            M32NsTrace("setns-failed", "bootstrap", CLONE_NEWNS, errno);
+             PLOG(ERROR) << "Cannot switch back to bootstrap mount namespace";
+             return false;
+         }
++        M32NsTrace("setns-ok", "bootstrap", CLONE_NEWNS, 0);
+ 
+         // Some components (e.g. servicemanager) need to access bootstrap
+         // APEXes from the default mount namespace. To achieve that, we bind-mount
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index cf198cb064a961eed6e521a3980dc507d34efec3..6caa733867efdbfd72810a11b236f04809c95c50 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -1127,9 +1127,23 @@ on property:vold.checkpoint_committed=1
+ # stuff) and we absolutely want to be before netd and the system boot slot is
+ # considered to have booted successfully.
+ on load-bpf-programs
+-    exec_start bpfloader
++    # Keep the original ordering guarantee: netd must not start before the
++    # diagnostic loader has either pinned its programs or reported its error.
++    # It loads the Mainline netd objects before transferring control to the
++    # platform bpfloader.
++    exec_start bpfloader-diagnostic
++
++service bpfloader-diagnostic /system/bin/netbpfload-diagnostic
++    capabilities CHOWN SYS_ADMIN NET_ADMIN
++    group root graphics network_stack net_admin net_bw_acct net_bw_stats net_raw system
++    user root
++    file /dev/kmsg w
++    rlimit memlock 1073741824 1073741824
++    oneshot
+ 
+ on bpf-progs-loaded
++    # Diagnostic override for the TB8703N Linux 4.9 bring-up.
++    mount none /system/lib64/libnetd_updatable-legacy49.so /apex/com.android.tethering/lib64/libnetd_updatable.so bind
+     start netd
+ 
+ # It is recommended to put unnecessary data/ initialization from post-fs-data

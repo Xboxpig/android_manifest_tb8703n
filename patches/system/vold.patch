@@ -1,0 +1,113 @@
+diff --git a/FsCrypt.cpp b/FsCrypt.cpp
+index da9c0f133ca15cbcae7668d01dd8e01439978d69..a07648dba514d017a1465dcb5a96a92b9a7a8ae3 100644
+--- a/FsCrypt.cpp
++++ b/FsCrypt.cpp
+@@ -640,25 +640,31 @@ bool fscrypt_init_user0_done;
+ 
+ bool fscrypt_init_user0() {
+     LOG(DEBUG) << "fscrypt_init_user0";
++    const auto fail = [](const char* stage) {
++        LOG(ERROR) << "fscrypt_init_user0 failed at stage: " << stage;
++        return false;
++    };
+ 
+     if (IsFbeEnabled()) {
+-        if (!prepare_dir(user_key_dir, 0700, AID_ROOT, AID_ROOT)) return false;
+-        if (!prepare_dir(user_key_dir + "/ce", 0700, AID_ROOT, AID_ROOT)) return false;
+-        if (!prepare_dir(user_key_dir + "/de", 0700, AID_ROOT, AID_ROOT)) return false;
++        if (!prepare_dir(user_key_dir, 0700, AID_ROOT, AID_ROOT)) return fail("user_key_dir");
++        if (!prepare_dir(user_key_dir + "/ce", 0700, AID_ROOT, AID_ROOT))
++            return fail("user_key_dir/ce");
++        if (!prepare_dir(user_key_dir + "/de", 0700, AID_ROOT, AID_ROOT))
++            return fail("user_key_dir/de");
+ 
+         // Create user 0's DE and CE keys if they don't already exist.  Check
+         // each key independently, since if the first boot was interrupted it is
+         // possible that the DE key exists but the CE key does not.
+-        if (!de_key_exists(0) && !create_de_key(0, false)) return false;
+-        if (!ce_key_exists(0) && !create_ce_key(0, false)) return false;
++        if (!de_key_exists(0) && !create_de_key(0, false)) return fail("create_de_key");
++        if (!ce_key_exists(0) && !create_ce_key(0, false)) return fail("create_ce_key");
+ 
+         // TODO: switch to loading only DE_0 here once framework makes
+         // explicit calls to install DE keys for secondary users
+-        if (!load_all_de_keys()) return false;
++        if (!load_all_de_keys()) return fail("load_all_de_keys");
+     }
+ 
+     // Now that user 0's CE key has been created, we can prepare /data/data.
+-    if (!prepare_special_dirs()) return false;
++    if (!prepare_special_dirs()) return fail("prepare_special_dirs");
+ 
+     // With the exception of what is done by prepare_special_dirs() above, we
+     // only prepare DE storage here, since user 0's CE key won't be installed
+@@ -666,7 +672,7 @@ bool fscrypt_init_user0() {
+     // storage later, once their CE key is installed.
+     if (!fscrypt_prepare_user_storage("", 0, android::os::IVold::STORAGE_FLAG_DE)) {
+         LOG(ERROR) << "Failed to prepare user 0 storage";
+-        return false;
++        return fail("prepare_user_storage");
+     }
+ 
+     fscrypt_init_user0_done = true;
+diff --git a/KeyUtil.cpp b/KeyUtil.cpp
+index 25115142739b4b7316e9a49901e183685f51462e..797225509fc84701aedb77d37f68db76b22247a0 100644
+--- a/KeyUtil.cpp
++++ b/KeyUtil.cpp
+@@ -158,6 +158,14 @@ static std::string buildLegacyKeyName(const std::string& prefix, const std::stri
+ static bool fscryptKeyring(key_serial_t* device_keyring) {
+     *device_keyring = keyctl_search(KEY_SPEC_SESSION_KEYRING, "keyring", "fscrypt", 0);
+     if (*device_keyring == -1) {
++        if (errno == ENOKEY) {
++            *device_keyring =
++                    add_key("keyring", "fscrypt", nullptr, 0, KEY_SPEC_SESSION_KEYRING);
++            if (*device_keyring != -1) {
++                LOG(INFO) << "Created missing legacy fscrypt keyring " << *device_keyring;
++                return true;
++            }
++        }
+         PLOG(ERROR) << "Unable to find device keyring";
+         return false;
+     }
+diff --git a/Utils.cpp b/Utils.cpp
+index c2b2ad381bddc3a5e5ba8f4d861530da1794699d..884a3e45ed190c498ea75e9c837009cfaac73f86 100644
+--- a/Utils.cpp
++++ b/Utils.cpp
+@@ -195,6 +195,11 @@ status_t SetDefaultAcl(const std::string& path, mode_t mode, uid_t uid, gid_t gi
+     int ret = setxattr(path.c_str(), XATTR_NAME_POSIX_ACL_DEFAULT, acl_header, size, 0);
+ 
+     if (ret != 0) {
++        if (android::base::GetBoolProperty("ro.boot.m32_tmpfs_data", false) &&
++            (errno == ENOTSUP || errno == EOPNOTSUPP)) {
++            LOG(WARNING) << "Ignoring unsupported default ACL on diagnostic tmpfs data: " << path;
++            return OK;
++        }
+         PLOG(ERROR) << "Failed to set default ACL on " << path;
+     }
+ 
+diff --git a/main.cpp b/main.cpp
+index 8956cd56f17d65667fe982dc859e0629bb966795..10f0743192746bfa2b195fb362829663196bf488 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -43,6 +43,7 @@
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <unistd.h>
+ 
+ typedef struct vold_configs {
+     bool has_adoptable : 1;
+@@ -321,6 +322,13 @@ static void VoldLogger(android::base::LogId log_buffer_id, android::base::LogSev
+         // As a very quick-and-dirty test for whether /data has been mounted,
+         // check whether /data/misc/vold exists.
+         if (!early_boot_done) {
++            int fd = open("/data/unencrypted/fbe-diagnostic.log",
++                          O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
++            if (fd >= 0) {
++                auto entry = StringPrintf("%s:%u %s: %s\n", file, line, tag, message);
++                (void)write(fd, entry.data(), entry.size());
++                close(fd);
++            }
+             if (access("/data/misc/vold", F_OK) == 0 && fscrypt_init_user0_done) {
+                 early_boot_done = true;
+                 return;

@@ -1,0 +1,50 @@
+diff --git a/hardware.c b/hardware.c
+index a89077df8031ca7e8d1a6f53d2818f121a2f0b21..1401c7d8f4394ae6f3b37be083d0dba48131a83f 100644
+--- a/hardware.c
++++ b/hardware.c
+@@ -157,7 +157,18 @@ static int load(const char *id,
+  */
+ static bool __attribute__ ((unused)) path_in_path(const char *path, const char *in_path) {
+     char real_path[PATH_MAX];
+-    if (realpath(path, real_path) == NULL) return false;
++    if (realpath(path, real_path) == NULL) {
++        /*
++         * Mainline bring-up images may bind-mount a HAL from the ramdisk over
++         * a vendor path.  bionic realpath() can report ENOENT for that mount
++         * even though the file is readable.  Keep the existing directory
++         * restriction and use the lexical path only in this case.
++         */
++        size_t in_path_len = strlen(in_path);
++        return access(path, R_OK) == 0 &&
++               strncmp(path, in_path, in_path_len) == 0 &&
++               path[in_path_len] == '/';
++    }
+ 
+     char real_in_path[PATH_MAX];
+     if (realpath(in_path, real_in_path) == NULL) return false;
+diff --git a/modules/gralloc/gralloc.cpp b/modules/gralloc/gralloc.cpp
+index f7ea01cf779ee1ea405fe47ea122bec517482f87..6a08c696342b6fc5c4c75b4c604a52837c7a89b4 100644
+--- a/modules/gralloc/gralloc.cpp
++++ b/modules/gralloc/gralloc.cpp
+@@ -124,7 +124,7 @@ static int gralloc_alloc_framebuffer_locked(alloc_device_t* dev,
+         // we return a regular buffer which will be memcpy'ed to the main
+         // screen when post is called.
+         int newUsage = (usage & ~GRALLOC_USAGE_HW_FB) | GRALLOC_USAGE_HW_2D;
+-        return gralloc_alloc_buffer(dev, bufferSize, newUsage, pHandle);
++        return gralloc_alloc_buffer(dev, size, newUsage, pHandle);
+     }
+ 
+     if (bufferMask >= ((1LU<<numBuffers)-1)) {
+@@ -218,7 +218,11 @@ static int gralloc_alloc(alloc_device_t* dev,
+             bytesPerPixel = 4;
+             break;
+         case HAL_PIXEL_FORMAT_RGB_888:
+-            bytesPerPixel = 3;
++            // The legacy framebuffer Composer exposes RGB_888 buffers to
++            // modern Vulkan consumers as four-byte RGBX storage.  Keep the
++            // advertised format, but allocate the backing store at the size
++            // used by ANGLE/SwiftShader to avoid overrunning the final rows.
++            bytesPerPixel = 4;
+             break;
+         case HAL_PIXEL_FORMAT_RGB_565:
+         case HAL_PIXEL_FORMAT_RAW16:

@@ -1,0 +1,86 @@
+{
+  "build/release": {
+    "base": "fa3e8d4a3868fd2dc17c89a8845480c8cd5ce643",
+    "patch": "patches/build/release.patch",
+    "sha256": "8d91d7af7fd52d7bafddbd7124bff5b3179161fe70257978945e4d5d39d41ab2",
+    "tree": "2ec6f67373a77347b84f5b06b28001e0ac04971c"
+  },
+  "external/mesa3d": {
+    "base": "1ab807486dbc8cd2a1bb6c10d2ebebc5e545faca",
+    "patch": "patches/external/mesa3d.patch",
+    "sha256": "ed246444d0d0746c8728d73dbf3aa04bb5df1fff480e19f1c702952b63822f9e",
+    "tree": "3be7f8c1552f9d41920de9e5247f58bbb45ffda2"
+  },
+  "external/minigbm": {
+    "base": "10d2dbeec1d248e7a040ecab225a075caa34b2bf",
+    "patch": "patches/external/minigbm.patch",
+    "sha256": "2d29bbe684aa29095a457ba82ebbffa7594c9de664f10714b0686ab38d0b44c8",
+    "tree": "62ada46e69676fe7bad89f2bb2560eb23f5b198c"
+  },
+  "external/swiftshader": {
+    "base": "a4305fb793e7a96b3e1baf248b9717f68eedd238",
+    "patch": "patches/external/swiftshader.patch",
+    "sha256": "7f8815a11a5e4c5b79f7e23cef3ec2c0da6ad5e2002e456a2973965f13aba8fe",
+    "tree": "45d2ce1b778c989bb69ba35483a9251f623d3647"
+  },
+  "frameworks/base": {
+    "base": "155701ba6a05d0061dbab1b9f1bfec2040cf4158",
+    "patch": "patches/frameworks/base.patch",
+    "sha256": "ffbad9b166652db93585973e3d1694a74fc8641e60ab3247afd7826dbd4ced6f",
+    "tree": "a1ce3da7b873101932e7cbcb9a3934461cb4ca3d"
+  },
+  "frameworks/native": {
+    "base": "2856362fe39c39ccb836f307ead0f2b056960e40",
+    "patch": "patches/frameworks/native.patch",
+    "sha256": "ed056a00bb1a20f2d543414e10f515b9b6c08b1abb9f7a21819fda31b4f2287e",
+    "tree": "0027f9041ca0eb997823d295ee57a8d3ab05093a"
+  },
+  "hardware/interfaces": {
+    "base": "24422e9639fd5424611ff5e3d1c3ae62c86ffe0f",
+    "patch": "patches/hardware/interfaces.patch",
+    "sha256": "e8704185d561f72a5e0e4ec7a536495bd477971ed5beb95e5c18c95749451539",
+    "tree": "a0919d04f263735e7dc647ecc9ab7d1d341ed4f5"
+  },
+  "hardware/libhardware": {
+    "base": "d8e910cf86e4c2ceb739c58ebf586be17c492958",
+    "patch": "patches/hardware/libhardware.patch",
+    "sha256": "5848d3f41c8c23c5796d6dce8d7372d2051844d628c014f9b474f8c926d3b29a",
+    "tree": "19e503dfdc3196e27ddea7eaafd0ec1bd6406cdb"
+  },
+  "packages/modules/Connectivity": {
+    "base": "b73770f9c16e3daa3a36966d9fe17a6d4fee6f42",
+    "patch": "patches/packages/modules/Connectivity.patch",
+    "sha256": "81c2c195c0c9dcd595172471e5fc78b02c59c8cb2b8270c8ba3ae351d2a15315",
+    "tree": "1ba12447e9cca736a884b449af9cf9de3aa5865a"
+  },
+  "packages/modules/adb": {
+    "base": "b6fbcec658b875e5357d974c8224a3243c784792",
+    "patch": "patches/packages/modules/adb.patch",
+    "sha256": "4208c52e870985c1763c91f70f7d464229218de64dad795c3056e09bfb739899",
+    "tree": "008ef18608c77375019bf5630e73308487f66b91"
+  },
+  "system/core": {
+    "base": "89c2f26434ac95d49893b1604492525c23ccc5e4",
+    "patch": "patches/system/core.patch",
+    "sha256": "120eb8f58f0c4be5cafe77cab7943578aae3090a1c2b7e0f1833eec3eaf79255",
+    "tree": "e367afb6434a596f80fc9683e957935165a664f2"
+  },
+  "system/memory/libmeminfo": {
+    "base": "d392610501ce556d7aa10d047e02f197256cd6a4",
+    "patch": "patches/system/memory/libmeminfo.patch",
+    "sha256": "fd35754f45a9c23d2266125c515a0a2f227b614470a357664db2306ef8ef6b77",
+    "tree": "ada660005c43a24614e61eb2a08ebd9082d61599"
+  },
+  "system/security": {
+    "base": "fba2c87f3276633c3e6fd641a5daa10fa833687b",
+    "patch": "patches/system/security.patch",
+    "sha256": "1356efa31ea30374eb68a42600f83192077ee4c5a0ab0d038c1d64f5fa3f9ca3",
+    "tree": "957ee4515626188c357c005394026b5a32364af3"
+  },
+  "system/vold": {
+    "base": "5cbee1431fcd7e0b0174e0bea22a11145f1cf592",
+    "patch": "patches/system/vold.patch",
+    "sha256": "4b919768128ce67103641095e020ac652e206fcfb677c095449c2a6101ce6edf",
+    "tree": "853a556b551732068ec8169e49a55f71a7e0bfae"
+  }
+}

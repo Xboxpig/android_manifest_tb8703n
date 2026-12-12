@@ -1,0 +1,1479 @@
+diff --git a/audio/common/all-versions/default/service/service.cpp b/audio/common/all-versions/default/service/service.cpp
+index 1557a9505d1ed7b2642dfa735e7460e67058113f..6b0664fa6ee303c943d7138ba9dbc42067cdcf85 100644
+--- a/audio/common/all-versions/default/service/service.cpp
++++ b/audio/common/all-versions/default/service/service.cpp
+@@ -77,10 +77,12 @@ int main(int /* argc */, char* /* argv */ []) {
+ 
+     if (::android::ProcessState::isVndservicemanagerEnabled()) {
+         ::android::ProcessState::initWithDriver("/dev/vndbinder");
+-        ::android::ProcessState::self()->startThreadPool();
+     }
+ 
+     ABinderProcess_setThreadPoolMaxThreadCount(1);
++    if (::android::ProcessState::isVndservicemanagerEnabled()) {
++        ::android::ProcessState::self()->startThreadPool();
++    }
+     ABinderProcess_startThreadPool();
+ 
+     const int32_t defaultValue = -1;
+diff --git a/bluetooth/audio/aidl/default/Android.bp b/bluetooth/audio/aidl/default/Android.bp
+index af6bf86ddf992f9af67c4db72b32909fe74a8f60..1fc0f15ebac1e6c0ab354ece539fb975bb5cd35e 100644
+--- a/bluetooth/audio/aidl/default/Android.bp
++++ b/bluetooth/audio/aidl/default/Android.bp
+@@ -47,3 +47,23 @@ prebuilt_etc {
+     sub_dir: "vintf",
+     installable: false,
+ }
++
++// TB8703N-M192: standalone service wrapper for the -impl library; the
++// stock vendor image declares the factory in VINTF but has no host
++// process for it (see main_tb8703n.cpp).
++cc_binary {
++    name: "android.hardware.bluetooth.audio-service.tb8703n",
++    vendor: true,
++    relative_install_path: "hw",
++    defaults: [
++        "latest_android_hardware_bluetooth_audio_ndk_shared",
++    ],
++    srcs: ["main_tb8703n.cpp"],
++    shared_libs: [
++        "android.hardware.bluetooth.audio-impl",
++        "libbase",
++        "libbinder_ndk",
++        "liblog",
++        "libutils",
++    ],
++}
+diff --git a/bluetooth/audio/aidl/default/main_tb8703n.cpp b/bluetooth/audio/aidl/default/main_tb8703n.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..398cc03f130d745213a7658e959286c4da5da2e9
+--- /dev/null
++++ b/bluetooth/audio/aidl/default/main_tb8703n.cpp
+@@ -0,0 +1,29 @@
++/*
++ * TB8703N-M192: standalone host process for the default AIDL Bluetooth
++ * audio provider factory.  The stock vendor image declares
++ * IBluetoothAudioProviderFactory/default in VINTF (bluetooth_audio.xml)
++ * but ships no process registering it: the stock (QTI HIDL) audio
++ * service predates the AIDL impl, so the Bluetooth stack blocks forever
++ * in waitForService() during setup and discovery never runs.  This
++ * binary links the AOSP android.hardware.bluetooth.audio-impl library
++ * and registers the factory the manifest already promises.
++ */
++
++#define LOG_TAG "BtAudioAIDLService-TB8703N"
++
++#include <android/binder_process.h>
++#include <utils/Log.h>
++
++extern "C" binder_status_t createIBluetoothAudioProviderFactory();
++
++int main() {
++  ABinderProcess_setThreadPoolMaxThreadCount(0);
++  binder_status_t status = createIBluetoothAudioProviderFactory();
++  ALOGI("TB8703N bluetooth.audio provider factory registered, status=%d",
++        status);
++  if (status != STATUS_OK) {
++    return 1;
++  }
++  ABinderProcess_joinThreadPool();
++  return 0;
++}
+diff --git a/camera/provider/2.4/default/service.cpp b/camera/provider/2.4/default/service.cpp
+index 0a4f7874a674d4c2a2e599f29622dda6a6ad10c3..32dfbca32bf8de01d71656ca5717ea95d26dcea1 100644
+--- a/camera/provider/2.4/default/service.cpp
++++ b/camera/provider/2.4/default/service.cpp
+@@ -25,6 +25,7 @@
+ #include <cutils/properties.h>
+ #include <hidl/LegacySupport.h>
+ #include <malloc.h>
++#include <signal.h>
+ 
+ using android::status_t;
+ using android::hardware::defaultLazyPassthroughServiceImplementation;
+@@ -40,6 +41,14 @@ const bool kLazyService = false;
+ int main()
+ {
+     ALOGI("CameraProvider@2.4 legacy service is starting.");
++
++    // TB8703N: ICameraProvider::debug() writes into the caller-supplied dump
++    // fd from this process.  A dump reader that exits early (e.g. `dumpsys
++    // media.camera | head`) turns the next write into SIGPIPE, which killed
++    // the whole provider.  Ignore it, as cameraserver and other AOSP daemons
++    // do; write() then fails with EPIPE which the dump path handles.
++    signal(SIGPIPE, SIG_IGN);
++
+     // The camera HAL may communicate to other vendor components via
+     // /dev/vndbinder
+     android::ProcessState::initWithDriver("/dev/vndbinder");
+diff --git a/graphics/composer/2.1/utils/hwc2onfbadapter/Android.bp b/graphics/composer/2.1/utils/hwc2onfbadapter/Android.bp
+index ecf6201e2f1fda9b2f01f6658a0dcc23811cbf6c..f742963e33fd102fe920ccd620efd5b93843dff4 100644
+--- a/graphics/composer/2.1/utils/hwc2onfbadapter/Android.bp
++++ b/graphics/composer/2.1/utils/hwc2onfbadapter/Android.bp
+@@ -36,7 +36,11 @@ cc_library_shared {
+         "HWC2OnFbAdapter.cpp",
+     ],
+ 
+-    header_libs: ["libhardware_headers"],
++    header_libs: [
++        "libhardware_headers",
++        // TB8703N-M202: cros_gralloc_handle.h for the multi-plane gate
++        "libminigbm_gralloc_headers",
++    ],
+     shared_libs: [
+         "liblog",
+         "libsync",
+diff --git a/graphics/composer/2.1/utils/hwc2onfbadapter/HWC2OnFbAdapter.cpp b/graphics/composer/2.1/utils/hwc2onfbadapter/HWC2OnFbAdapter.cpp
+index 0f5057756ecfcbcfff91f3c1ef1c4dd892d2fd52..6a5612355f4bc912dc5fd5489bf2db01865e2515 100644
+--- a/graphics/composer/2.1/utils/hwc2onfbadapter/HWC2OnFbAdapter.cpp
++++ b/graphics/composer/2.1/utils/hwc2onfbadapter/HWC2OnFbAdapter.cpp
+@@ -21,10 +21,15 @@
+ #include "hwc2onfbadapter/HWC2OnFbAdapter.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <type_traits>
+ 
++#include <errno.h>
++#include <fcntl.h>
+ #include <inttypes.h>
++#include <string.h>
+ #include <time.h>
++#include <sys/ioctl.h>
+ #include <sys/prctl.h>
+ #include <unistd.h> // for close
+ 
+@@ -32,10 +37,118 @@
+ #include <log/log.h>
+ #include <sync/sync.h>
+ 
++/*
++ * TB8703N-M200: mini-HWC single-fullscreen-layer direct flip.
++ *
++ * The gralloc0 fb device (gralloc0_fb_tb8703n.cc) already knows how to flip
++ * the MDP SSPP straight at any buffer that lives in the kernel scanout
++ * carveout (M195 flip driver, M197 fb2 client-target pool, M200 fb3 app
++ * pool).  All this adapter has to do is stop forcing client composition
++ * when a frame is exactly ONE fullscreen device-composition layer whose
++ * buffer IS such a carveout slot: accept the layer as DEVICE in validate,
++ * then hand the layer buffer (instead of the stale client target) to
++ * fb->post().  SurfaceFlinger then skips the GLES composition pass
++ * entirely - the app's render target goes straight onto the glass.
++ *
++ * ABI mirror of the kernel driver ioctl; keep in sync with
++ * msm_tb8703n_scanout_diag.c (returns slot index >= 0 when the dma-buf fd
++ * is a carveout slot, -ENOENT otherwise).
++ */
++#define TB8703N_SCANOUT_DEV "/dev/tb8703n_scanout"
++#define TB8703N_M195_IOC_LOOKUP_BUF _IOW('T', 6, int)
++
++/*
++ * TB8703N-M202: multi-plane flip.  2..4 device-requested carveout layers
++ * go to the kernel in one ioctl; the MDP layer mixer blends them at
++ * scanout (RGB1/VIG0/DMA0 above the base pipe), SF GLES is skipped for
++ * the whole stack.  ABI mirror of struct m202_flip_multi.
++ */
++#define TB8703N_M195_IOC_FLIP_MULTI \
++    _IOW('T', 8, android::HWC2OnFbAdapter::M202FlipMulti)
++#define TB8703N_M202_LAYER_PREMULT 1u
++
++/*
++ * TB8703N-M204C: FLIP_MULTI2 - v2 of the multi-plane flip with per-layer
++ * source crop + surface dims.  The bottom layer may have a scaled/offset
++ * sourceCrop (the kernel fetches it through the VIG0 QSEED scaler over a
++ * black border base, one fullscreen-identity upper repurposes RGB0) and a
++ * plane alpha in flags[15:8] (SF dims the wallpaper to 0.95).  This is
++ * exactly the home-screen stack shape that kept rejecting the DEVICE path
++ * (m203b: base_geom rejects on every home frame -> SF GLES).
++ */
++#define TB8703N_M195_IOC_FLIP_MULTI2 \
++    _IOW('T', 11, android::HWC2OnFbAdapter::M204FlipMulti)
++
++/*
++ * TB8703N-M221: latch fence + hardware vsync (ABI mirror of the kernel).
++ *
++ * GET_LATCH_FENCE returns a sync_file fd that signals when the flip just
++ * queued by FLIP/FLIP_MULTI2/fb-post is observed latched at a vsync: it is
++ * simultaneously the present fence of the new frame and the release fence
++ * of every buffer that frame displaced (RC1 of the shade-pulldown tearing:
++ * without fences SF hands the on-glass buffer back to the app mid-raster).
++ *
++ * WAIT_VSYNC2 blocks until the next INTF1 FRAME_COUNT advance and returns
++ * the CLOCK_MONOTONIC timestamp of that vsync boundary (LINE_COUNT
++ * back-computed, microsecond accurate).  Feeding these to SF's scheduler
++ * phase-locks its deadlines to real scanout (RC2: the free-running timer
++ * drifted, beating at ~33 ms).
++ */
++struct M221Vsync {
++    uint64_t timestamp_ns;
++    uint32_t frame_count;
++    uint32_t reserved;
++};
++#define TB8703N_M195_IOC_GET_LATCH_FENCE _IO('T', 13)
++#define TB8703N_M195_IOC_WAIT_VSYNC2 _IOR('T', 14, M221Vsync)
++
++/* minigbm buffer handle (for per-layer stride); ABI-stable in this tree */
++#include <cros_gralloc_handle.h>
++
+ using namespace HWC2;
+ 
+ namespace android {
+ 
++/*
++ * TB8703N-M224: gate-state armor.
++ *
++ * The adapter object is heap-allocated by the composer service
++ * (HwcLoader::adaptGrallocModule -> new HWC2OnFbAdapter) right next to the
++ * gralloc/fb init allocations.  A one-shot wild write during composer init
++ * intermittently stomps a swath of the object (observed: everything from
++ * mMultiFlip through the latch-fence block overwritten with stale-RAM
++ * patterns; mLatchFenceSupported flipped to 0 => no present/release fences,
++ * no hardware vsync, garbage dumpsys counters - silicon evidence in
++ * run-20260818-six-specs-then-blur, m223 boot: kernel GET_LATCH_FENCE /
++ * WAIT_VSYNC2 answered perfectly from a shell while the adapter believed
++ * "unsupported").  The writer is NOT this library (kernel FLIP_MULTI2 is
++ * copy_from_user-only, all local copies are clamped); until it is found,
++ * every value the fence/vsync/flip gates depend on lives HERE, in this
++ * .so's .bss, where no heap scribble can reach it.  The adapter has always
++ * been a process singleton (see cast()), so file-scope state is exact.
++ * The object keeps an mCanary[] where the stomped members used to live;
++ * updateDebugString reports its integrity so future stomps stay visible.
++ */
++namespace m224 {
++static int gFlipFd = -1;
++static bool gFlipEngaged = false;
++static uint64_t gFlipFrames = 0;
++static uint64_t gFlipRejects[16] = {};
++static HWC2OnFbAdapter::M204FlipMulti gMultiFlip = {};
++static bool gMultiEngaged = false;
++static uint64_t gMultiFrames = 0;
++static uint64_t gScaledFrames = 0;
++static uint64_t gMultiRejects[16] = {};
++static bool gFlipValidated = false;
++static uint64_t gDeviceCleanFrames = 0;
++static bool gLatchFenceSupported = false;
++static int gLastLatchFence = -1;
++static uint64_t gPresentFences = 0;
++static uint64_t gReleaseFences = 0;
++static int gHwFd = -1;
++static std::atomic<uint64_t> gHwVsyncs{0};
++} // namespace m224
++
+ namespace {
+ 
+ void dumpHook(hwc2_device_t* device, uint32_t* outSize, char* outBuffer) {
+@@ -319,6 +432,23 @@ int32_t validateDisplayHook(hwc2_device_t* device, hwc2_display_t display, uint3
+         return HWC2_ERROR_BAD_DISPLAY;
+     }
+ 
++    /* TB8703N-M200: single fullscreen carveout layer -> accept DEVICE
++     * composition; SurfaceFlinger skips GLES and we flip the app buffer.
++     * TB8703N-M202: 2..4 carveout layers -> DEVICE for the whole stack,
++     * the MDP layer mixer blends at scanout (one FLIP_MULTI ioctl). */
++    bool flip = adapter.layerCount() == 1 ? adapter.prepareDirectFlip()
++                                          : adapter.prepareMultiFlip();
++    /* TB8703N-M206: remember the verdict - getChangedCompositionTypes and
++     * acceptDisplayChanges consult it (the passthrough HwcHal queries the
++     * changed types regardless of the counts returned here). */
++    adapter.setFlipValidated(flip);
++    if (flip) {
++        *outNumTypes = 0;
++        *outNumRequests = 0;
++        adapter.setState(HWC2OnFbAdapter::State::VALIDATED);
++        return HWC2_ERROR_NONE;
++    }
++
+     const auto& dirtyLayers = adapter.getDirtyLayers();
+     *outNumTypes = dirtyLayers.size();
+     *outNumRequests = 0;
+@@ -343,6 +473,21 @@ int32_t getChangedCompositionTypesHook(hwc2_device_t* device, hwc2_display_t dis
+         return HWC2_ERROR_NOT_VALIDATED;
+     }
+ 
++    /* TB8703N-M206: a flip-validated frame has NO composition changes -
++     * the whole stack stays DEVICE.  Historically this hook reported
++     * every device-requested layer as CLIENT unconditionally, and the
++     * passthrough HwcHal::validateDisplay ignores the type count that
++     * validateDisplay itself returns and always asks here: SurfaceFlinger
++     * was told "all layers -> CLIENT" even on accepted flips, so it ran a
++     * full GLES client-composition pass per frame (RenderEngine CPU +
++     * ~10-15 ms GPU) whose output the flip path never displays.  That
++     * wasted pass serialized with the app's own rendering on the single
++     * A506 and produced the 33 ms (30 fps) animation beats. */
++    if (adapter.isFlipValidated()) {
++        *outNumElements = 0;
++        return HWC2_ERROR_NONE;
++    }
++
+     // request client composition for all layers
+     const auto& dirtyLayers = adapter.getDirtyLayers();
+     if (outLayers && outTypes) {
+@@ -384,7 +529,15 @@ int32_t acceptDisplayChangesHook(hwc2_device_t* device, hwc2_display_t display)
+         return HWC2_ERROR_NOT_VALIDATED;
+     }
+ 
+-    adapter.clearDirtyLayers();
++    /* TB8703N-M206: SurfaceFlinger calls accept unconditionally after
++     * every validate (HWComposer::getDeviceCompositionChanges), even with
++     * zero reported changes.  On a flip-validated frame there is nothing
++     * to accept; clearing the dirty set here would empty the
++     * device-requested tracking (SF only re-sends composition types when
++     * they change) and permanently starve the flip gates. */
++    if (!adapter.isFlipValidated()) {
++        adapter.clearDirtyLayers();
++    }
+     adapter.setState(HWC2OnFbAdapter::State::VALIDATED);
+     return HWC2_ERROR_NONE;
+ }
+@@ -400,21 +553,25 @@ int32_t presentDisplayHook(hwc2_device_t* device, hwc2_display_t display,
+     }
+ 
+     adapter.postBuffer();
+-    *outPresentFence = -1;
++    /* TB8703N-M221: the latch fence of the flip just queued IS the
++     * present fence (signals at this frame's first scanout).  -1 when
++     * the kernel lacks M221 - the historic no-fence contract. */
++    *outPresentFence = adapter.acquireLatchFence();
+ 
+     return HWC2_ERROR_NONE;
+ }
+ 
+ int32_t getReleaseFencesHook(hwc2_device_t* device, hwc2_display_t display,
+-                             uint32_t* outNumElements, hwc2_layer_t* /*outLayers*/,
+-                             int32_t* /*outFences*/) {
++                             uint32_t* outNumElements, hwc2_layer_t* outLayers,
++                             int32_t* outFences) {
+     auto& adapter = HWC2OnFbAdapter::cast(device);
+     if (adapter.getDisplayId() != display) {
+         return HWC2_ERROR_BAD_DISPLAY;
+     }
+ 
+-    *outNumElements = 0;
+-    return HWC2_ERROR_NONE;
++    /* TB8703N-M221: every buffer displaced by the just-presented frame
++     * leaves the glass exactly when that frame's flip latches. */
++    return adapter.getReleaseFences(outNumElements, outLayers, outFences);
+ }
+ 
+ int32_t createLayerHook(hwc2_device_t* device, hwc2_display_t display, hwc2_layer_t* outLayer) {
+@@ -454,7 +611,7 @@ int32_t setCursorPositionHook(hwc2_device_t* device, hwc2_display_t display, hwc
+ }
+ 
+ int32_t setLayerBufferHook(hwc2_device_t* device, hwc2_display_t display, hwc2_layer_t layer,
+-                           buffer_handle_t /*buffer*/, int32_t acquireFence) {
++                           buffer_handle_t buffer, int32_t acquireFence) {
+     if (acquireFence >= 0) {
+         sync_wait(acquireFence, -1);
+         close(acquireFence);
+@@ -468,6 +625,12 @@ int32_t setLayerBufferHook(hwc2_device_t* device, hwc2_display_t display, hwc2_l
+         return HWC2_ERROR_BAD_LAYER;
+     }
+ 
++    // TB8703N-M200: remember the buffer for the direct-flip gate
++    auto* state = adapter.getLayerState(layer);
++    if (state) {
++        state->buffer = buffer;
++    }
++
+     // no state change
+     return HWC2_ERROR_NONE;
+ }
+@@ -515,6 +678,32 @@ int32_t setLayerStateHook(hwc2_device_t* device, hwc2_display_t display, hwc2_la
+     return HWC2_ERROR_NONE;
+ }
+ 
++/*
++ * TB8703N-M200: the direct-flip gate needs the real values of the
++ * properties that decide whether raw scanout of the layer buffer is
++ * pixel-exact.  These replace the ignore-args template above for the
++ * tracked properties; semantics are otherwise identical.
++ */
++template <typename T, T HWC2OnFbAdapter::LayerState::*field>
++int32_t setTrackedLayerStateHook(hwc2_device_t* device, hwc2_display_t display, hwc2_layer_t layer,
++                                 T value) {
++    auto& adapter = HWC2OnFbAdapter::cast(device);
++    if (adapter.getDisplayId() != display) {
++        return HWC2_ERROR_BAD_DISPLAY;
++    }
++    if (!adapter.hasLayer(layer)) {
++        return HWC2_ERROR_BAD_LAYER;
++    }
++
++    auto* state = adapter.getLayerState(layer);
++    if (state) {
++        state->*field = value;
++    }
++
++    adapter.setState(HWC2OnFbAdapter::State::MODIFIED);
++    return HWC2_ERROR_NONE;
++}
++
+ template <typename PFN, typename T>
+ static hwc2_function_pointer_t asFP(T function) {
+     static_assert(std::is_same<PFN, T>::value, "Incompatible function pointer");
+@@ -605,25 +794,36 @@ hwc2_function_pointer_t getFunctionHook(hwc2_device_t* /*device*/, int32_t descr
+         case HWC2_FUNCTION_SET_LAYER_COMPOSITION_TYPE:
+             return asFP<HWC2_PFN_SET_LAYER_COMPOSITION_TYPE>(setLayerCompositionTypeHook);
+         case HWC2_FUNCTION_SET_LAYER_BLEND_MODE:
+-            return asFP<HWC2_PFN_SET_LAYER_BLEND_MODE>(setLayerStateHook<int32_t>);
++            return asFP<HWC2_PFN_SET_LAYER_BLEND_MODE>(
++                    setTrackedLayerStateHook<int32_t, &HWC2OnFbAdapter::LayerState::blendMode>);
+         case HWC2_FUNCTION_SET_LAYER_COLOR:
+             return asFP<HWC2_PFN_SET_LAYER_COLOR>(setLayerStateHook<hwc_color_t>);
+         case HWC2_FUNCTION_SET_LAYER_DATASPACE:
+-            return asFP<HWC2_PFN_SET_LAYER_DATASPACE>(setLayerStateHook<int32_t>);
++            return asFP<HWC2_PFN_SET_LAYER_DATASPACE>(
++                    setTrackedLayerStateHook<int32_t, &HWC2OnFbAdapter::LayerState::dataspace>);
+         case HWC2_FUNCTION_SET_LAYER_DISPLAY_FRAME:
+-            return asFP<HWC2_PFN_SET_LAYER_DISPLAY_FRAME>(setLayerStateHook<hwc_rect_t>);
++            return asFP<HWC2_PFN_SET_LAYER_DISPLAY_FRAME>(
++                    setTrackedLayerStateHook<hwc_rect_t,
++                                             &HWC2OnFbAdapter::LayerState::displayFrame>);
+         case HWC2_FUNCTION_SET_LAYER_PLANE_ALPHA:
+-            return asFP<HWC2_PFN_SET_LAYER_PLANE_ALPHA>(setLayerStateHook<float>);
++            return asFP<HWC2_PFN_SET_LAYER_PLANE_ALPHA>(
++                    setTrackedLayerStateHook<float, &HWC2OnFbAdapter::LayerState::planeAlpha>);
+         case HWC2_FUNCTION_SET_LAYER_SIDEBAND_STREAM:
+             return asFP<HWC2_PFN_SET_LAYER_SIDEBAND_STREAM>(setLayerStateHook<buffer_handle_t>);
+         case HWC2_FUNCTION_SET_LAYER_SOURCE_CROP:
+-            return asFP<HWC2_PFN_SET_LAYER_SOURCE_CROP>(setLayerStateHook<hwc_frect_t>);
++            return asFP<HWC2_PFN_SET_LAYER_SOURCE_CROP>(
++                    setTrackedLayerStateHook<hwc_frect_t,
++                                             &HWC2OnFbAdapter::LayerState::sourceCrop>);
+         case HWC2_FUNCTION_SET_LAYER_TRANSFORM:
+-            return asFP<HWC2_PFN_SET_LAYER_TRANSFORM>(setLayerStateHook<int32_t>);
++            return asFP<HWC2_PFN_SET_LAYER_TRANSFORM>(
++                    setTrackedLayerStateHook<int32_t, &HWC2OnFbAdapter::LayerState::transform>);
+         case HWC2_FUNCTION_SET_LAYER_VISIBLE_REGION:
+             return asFP<HWC2_PFN_SET_LAYER_VISIBLE_REGION>(setLayerStateHook<hwc_region_t>);
+         case HWC2_FUNCTION_SET_LAYER_Z_ORDER:
+-            return asFP<HWC2_PFN_SET_LAYER_Z_ORDER>(setLayerStateHook<uint32_t>);
++            /* TB8703N-M202: stacking order feeds the multi-plane gate */
++            return asFP<HWC2_PFN_SET_LAYER_Z_ORDER>(
++                    setTrackedLayerStateHook<uint32_t,
++                                             &HWC2OnFbAdapter::LayerState::zOrder>);
+ 
+         default:
+             ALOGE("unknown function descriptor %d", descriptor);
+@@ -651,6 +851,11 @@ HWC2OnFbAdapter::HWC2OnFbAdapter(framebuffer_device_t* fbDevice)
+     hwc2_device::getCapabilities = getCapabilitiesHook;
+     hwc2_device::getFunction = getFunctionHook;
+ 
++    /* TB8703N-M224: arm the stomp canary (see updateDebugString). */
++    for (unsigned i = 0; i < kCanaryWords; i++) {
++        mCanary[i] = kCanaryPattern | i;
++    }
++
+     mFbInfo.name = "fbdev";
+     mFbInfo.width = mFbDevice->width;
+     mFbInfo.height = mFbDevice->height;
+@@ -659,10 +864,37 @@ HWC2OnFbAdapter::HWC2OnFbAdapter(framebuffer_device_t* fbDevice)
+     mFbInfo.xdpi_scaled = int(mFbDevice->xdpi * 1000.0f);
+     mFbInfo.ydpi_scaled = int(mFbDevice->ydpi * 1000.0f);
+ 
+-    // Present fences aren't supported, always indicate PresentFenceIsNotReliable
+-    // for FB devices
+-    mCapabilities.insert(Capability::PresentFenceIsNotReliable);
++    /* TB8703N-M200: the direct-flip gate asks the kernel flip driver whether
++     * a layer buffer is a scanout carveout slot.  Absent driver = gate off,
++     * historic force-client behavior. */
++    m224::gFlipFd = open(TB8703N_SCANOUT_DEV, O_RDWR | O_CLOEXEC);
++    ALOGI("TB8703N-M200: direct-flip gate %s (%s)",
++          m224::gFlipFd >= 0 ? "armed" : "disabled", TB8703N_SCANOUT_DEV);
++
++    /* TB8703N-M221: probe the latch-fence ioctl.  Only ENOTTY means an
++     * old kernel; ENODEV (display momentarily unpowered) still proves
++     * the ioctl exists.  With real fences the historic
++     * PresentFenceIsNotReliable capability is dropped so SF's scheduler
++     * and timestats consume the hardware present timestamps. */
++    if (m224::gFlipFd >= 0) {
++        int fd = ioctl(m224::gFlipFd, TB8703N_M195_IOC_GET_LATCH_FENCE);
++        if (fd >= 0) {
++            m224::gLatchFenceSupported = true;
++            ::close(fd);
++        } else if (errno != ENOTTY) {
++            m224::gLatchFenceSupported = true;
++        }
++    }
++    if (!m224::gLatchFenceSupported) {
++        // Present fences aren't supported, always indicate
++        // PresentFenceIsNotReliable for FB devices
++        mCapabilities.insert(Capability::PresentFenceIsNotReliable);
++    }
++    ALOGI("TB8703N-M221: latch fence %s, vsync source %s",
++          m224::gLatchFenceSupported ? "armed" : "unsupported (no present/release fences)",
++          m224::gLatchFenceSupported ? "hardware (WAIT_VSYNC2)" : "software timer");
+ 
++    mVsyncThread.setHwFd(m224::gLatchFenceSupported ? m224::gFlipFd : -1);
+     mVsyncThread.start(0, mFbInfo.vsync_period_ns);
+ }
+ 
+@@ -682,8 +914,41 @@ hwc2_config_t HWC2OnFbAdapter::getConfigId() {
+     return 0;
+ }
+ 
++/* TB8703N-M224: accessors over the .bss-armored gate state (bodies here so
++ * the statics stay invisible outside this translation unit). */
++void HWC2OnFbAdapter::setFlipValidated(bool validated) {
++    m224::gFlipValidated = validated;
++    if (validated) {
++        m224::gDeviceCleanFrames++;
++    }
++}
++
++bool HWC2OnFbAdapter::isFlipValidated() const {
++    return m224::gFlipValidated;
++}
++
++bool HWC2OnFbAdapter::latchFenceSupported() const {
++    return m224::gLatchFenceSupported;
++}
++
++void HWC2OnFbAdapter::VsyncThread::setHwFd(int fd) {
++    m224::gHwFd = fd;
++}
++
++uint64_t HWC2OnFbAdapter::VsyncThread::hwVsyncs() const {
++    return m224::gHwVsyncs.load(std::memory_order_relaxed);
++}
++
+ void HWC2OnFbAdapter::close() {
+     mVsyncThread.stop();
++    if (m224::gLastLatchFence >= 0) {
++        ::close(m224::gLastLatchFence);
++        m224::gLastLatchFence = -1;
++    }
++    if (m224::gFlipFd >= 0) {
++        ::close(m224::gFlipFd);
++        m224::gFlipFd = -1;
++    }
+     framebuffer_close(mFbDevice);
+ }
+ 
+@@ -698,6 +963,82 @@ void HWC2OnFbAdapter::updateDebugString() {
+         buffer[sizeof(buffer) - 1] = '\0';
+ 
+         mDebugString = buffer;
++    } else {
++        mDebugString.clear();
++    }
++
++    /* TB8703N-M200: direct-flip evidence in dumpsys SurfaceFlinger. */
++    char flip[256];
++    snprintf(flip, sizeof(flip),
++             "TB8703N-M200 direct-flip: fd=%d engaged=%d flip_frames=%" PRIu64
++             " rejects[layers=%" PRIu64 " client=%" PRIu64 " nobuf=%" PRIu64 " geom=%" PRIu64
++             " blend=%" PRIu64 " dataspace=%" PRIu64 " notcarveout=%" PRIu64 "]\n",
++             m224::gFlipFd, m224::gFlipEngaged ? 1 : 0, m224::gFlipFrames, m224::gFlipRejects[REJECT_LAYER_COUNT],
++             m224::gFlipRejects[REJECT_CLIENT_REQUESTED], m224::gFlipRejects[REJECT_NO_BUFFER],
++             m224::gFlipRejects[REJECT_GEOMETRY], m224::gFlipRejects[REJECT_BLEND_ALPHA],
++             m224::gFlipRejects[REJECT_DATASPACE], m224::gFlipRejects[REJECT_NOT_CARVEOUT]);
++    mDebugString += flip;
++
++    /* TB8703N-M202: multi-plane evidence. */
++    char multi[320];
++    snprintf(multi, sizeof(multi),
++             "TB8703N-M202 multi-flip: engaged=%d frames=%" PRIu64
++             " scaled=%" PRIu64
++             " rejects[layers=%" PRIu64 " client=%" PRIu64 " nobuf=%" PRIu64
++             " base_geom=%" PRIu64 " upper_geom=%" PRIu64 " blend=%" PRIu64
++             " dataspace=%" PRIu64 " notcarveout=%" PRIu64 "]\n",
++             m224::gMultiEngaged ? 1 : 0, m224::gMultiFrames, m224::gScaledFrames,
++             m224::gMultiRejects[MREJECT_LAYER_COUNT],
++             m224::gMultiRejects[MREJECT_CLIENT_REQUESTED], m224::gMultiRejects[MREJECT_NO_BUFFER],
++             m224::gMultiRejects[MREJECT_BASE_GEOMETRY], m224::gMultiRejects[MREJECT_UPPER_GEOMETRY],
++             m224::gMultiRejects[MREJECT_BLEND_ALPHA], m224::gMultiRejects[MREJECT_DATASPACE],
++             m224::gMultiRejects[MREJECT_NOT_CARVEOUT]);
++    mDebugString += multi;
++
++    /* TB8703N-M206: frames validated DEVICE-clean (no forced-CLIENT
++     * report), i.e. SF was told to skip its GLES client pass. */
++    char m206[96];
++    snprintf(m206, sizeof(m206), "TB8703N-M206 device-clean frames=%" PRIu64 "\n",
++             m224::gDeviceCleanFrames);
++    mDebugString += m206;
++
++    /* TB8703N-M221: fence + hw-vsync evidence. */
++    char m221[160];
++    snprintf(m221, sizeof(m221),
++             "TB8703N-M221 fences: supported=%d present=%" PRIu64 " release=%" PRIu64
++             " hw_vsyncs=%" PRIu64 "\n",
++             m224::gLatchFenceSupported ? 1 : 0, m224::gPresentFences, m224::gReleaseFences,
++             mVsyncThread.hwVsyncs());
++    mDebugString += m221;
++
++    /* TB8703N-M224: heap-stomp forensics.  mCanary[] sits exactly where
++     * the (now .bss-armored) counters used to live in this object; a
++     * dead word means the init-time wild writer struck this boot and
++     * records where.  Gate state is immune either way. */
++    unsigned dead = 0;
++    int firstDead = -1;
++    uint64_t firstVal = 0;
++    for (unsigned i = 0; i < kCanaryWords; i++) {
++        if (mCanary[i] != (kCanaryPattern | i)) {
++            if (firstDead < 0) {
++                firstDead = int(i);
++                firstVal = mCanary[i];
++            }
++            dead++;
++        }
++    }
++    char m224s[160];
++    snprintf(m224s, sizeof(m224s),
++             "TB8703N-M224 armor: canary %s (dead=%u first=%d val=0x%" PRIx64
++             ") gate state in .bss\n",
++             dead ? "STOMPED" : "intact", dead, firstDead, firstVal);
++    mDebugString += m224s;
++    if (dead) {
++        ALOGE_IF(!mCanaryStompLogged,
++                 "TB8703N-M224: object canary STOMPED (dead=%u first=%d val=0x%" PRIx64
++                 ") - the init-time wild writer struck this boot; gate state armored in .bss",
++                 dead, firstDead, firstVal);
++        mCanaryStompLogged = true;
+     }
+ }
+ 
+@@ -718,12 +1059,14 @@ hwc2_layer_t HWC2OnFbAdapter::addLayer() {
+ 
+     mLayers.insert(id);
+     mDirtyLayers.insert(id);
++    mLayerStates.emplace(id, LayerState());
+ 
+     return id;
+ }
+ 
+ bool HWC2OnFbAdapter::removeLayer(hwc2_layer_t layer) {
+     mDirtyLayers.erase(layer);
++    mLayerStates.erase(layer);
+     return mLayers.erase(layer);
+ }
+ 
+@@ -753,6 +1096,317 @@ void HWC2OnFbAdapter::clearDirtyLayers() {
+     mDirtyLayers.clear();
+ }
+ 
++HWC2OnFbAdapter::LayerState* HWC2OnFbAdapter::getLayerState(hwc2_layer_t layer) {
++    auto it = mLayerStates.find(layer);
++    return it != mLayerStates.end() ? &it->second : nullptr;
++}
++
++/*
++ * TB8703N-M200: the single-fullscreen-layer direct-flip gate.
++ *
++ * Raw scanout of the layer buffer is pixel-exact iff:
++ *  - it is the ONLY layer (bottom layer blends against black; with
++ *    premultiplied alpha the blended result IS the buffer's RGB bytes,
++ *    and the MDP ignores the X/A byte),
++ *  - SurfaceFlinger requested device composition for it (it is in the
++ *    dirty set - CLIENT-requested layers must go through GLES),
++ *  - geometry is the fullscreen identity (frame = crop = panel, no
++ *    transform, alpha 1.0),
++ *  - dataspace is sRGB-or-unknown (the panel contract; anything wider
++ *    would need color management GLES applies today),
++ *  - the buffer is one of the kernel scanout carveout slots, i.e. the
++ *    M195 flip driver can point the SSPP at it (LOOKUP succeeds).  App
++ *    render targets satisfy this when minigbm allocated them from the
++ *    M200 fb3 pool (panel-exact linear AB24/XB24 GPU-only SCANOUT).
++ */
++bool HWC2OnFbAdapter::prepareDirectFlip() {
++    mFlipBuffer = nullptr;
++    m224::gMultiFlip.nlayers = 0;
++
++    FlipReject reject;
++    do {
++        if (m224::gFlipFd < 0) {
++            return false; /* no driver: stay silent, no counters */
++        }
++        if (mLayers.size() != 1) {
++            reject = REJECT_LAYER_COUNT;
++            break;
++        }
++        hwc2_layer_t id = *mLayers.begin();
++        if (mDirtyLayers.count(id) == 0) {
++            reject = REJECT_CLIENT_REQUESTED;
++            break;
++        }
++        const LayerState* state = getLayerState(id);
++        if (!state || !state->buffer) {
++            reject = REJECT_NO_BUFFER;
++            break;
++        }
++        const int32_t w = int32_t(mFbInfo.width);
++        const int32_t h = int32_t(mFbInfo.height);
++        if (state->displayFrame.left != 0 || state->displayFrame.top != 0 ||
++            state->displayFrame.right != w || state->displayFrame.bottom != h ||
++            state->sourceCrop.left != 0.0f || state->sourceCrop.top != 0.0f ||
++            state->sourceCrop.right != float(w) || state->sourceCrop.bottom != float(h) ||
++            state->transform != 0) {
++            reject = REJECT_GEOMETRY;
++            break;
++        }
++        if (state->planeAlpha != 1.0f ||
++            (state->blendMode != HWC2_BLEND_MODE_NONE &&
++             state->blendMode != HWC2_BLEND_MODE_PREMULTIPLIED)) {
++            reject = REJECT_BLEND_ALPHA;
++            break;
++        }
++        if (state->dataspace != HAL_DATASPACE_UNKNOWN &&
++            state->dataspace != HAL_DATASPACE_V0_SRGB && state->dataspace != HAL_DATASPACE_SRGB) {
++            reject = REJECT_DATASPACE;
++            break;
++        }
++        const native_handle_t* handle = state->buffer;
++        if (handle->numFds < 1) {
++            reject = REJECT_NO_BUFFER;
++            break;
++        }
++        int fd = handle->data[0];
++        if (ioctl(m224::gFlipFd, TB8703N_M195_IOC_LOOKUP_BUF, &fd) < 0) {
++            reject = REJECT_NOT_CARVEOUT;
++            break;
++        }
++
++        mFlipBuffer = state->buffer;
++        m224::gFlipFrames++;
++        if (!m224::gFlipEngaged) {
++            m224::gFlipEngaged = true;
++            ALOGI("TB8703N-M200: direct flip ENGAGED (flip frame %" PRIu64 ")", m224::gFlipFrames);
++        }
++        return true;
++    } while (0);
++
++    m224::gFlipRejects[reject]++;
++    if (m224::gFlipEngaged) {
++        m224::gFlipEngaged = false;
++        ALOGI("TB8703N-M200: direct flip disengaged (reason %d) after %" PRIu64 " flip frames",
++              int(reject), m224::gFlipFrames);
++    }
++    return false;
++}
++
++/*
++ * TB8703N-M202/M204C: the multi-plane gate.  Accept the WHOLE stack as
++ * DEVICE when every layer can ride an MDP plane:
++ *  - 2..4 layers, all device-requested, all with carveout buffers,
++ *  - bottom (lowest Z) fills the panel; an identity sourceCrop scans out
++ *    raw exactly like M200, a scaled/offset crop (the parallax wallpaper)
++ *    goes through the VIG0 QSEED (<= 4x down / 8x up) and may carry a
++ *    plane alpha (SF wallpaper dim, LM FG_CONST blend),
++ *  - uppers are unscaled and untransformed (offset-only crops fine),
++ *    positioned anywhere on the panel, blend NONE (opaque REPLACE in
++ *    their rect) or PREMULTIPLIED (per-pixel alpha in the mixer),
++ *    plane alpha 1.0; with a scaled base, 3 uppers fit only when one is
++ *    a fullscreen identity (it repurposes RGB0),
++ *  - sRGB-or-unknown dataspace everywhere.
++ * The kernel re-validates everything; this gate exists so rejects fall
++ * back to the historic client path without ioctl churn.
++ */
++bool HWC2OnFbAdapter::prepareMultiFlip() {
++    mFlipBuffer = nullptr;
++    m224::gMultiFlip.nlayers = 0;
++
++    MultiReject reject;
++    do {
++        if (m224::gFlipFd < 0) {
++            return false; /* no driver: stay silent, no counters */
++        }
++        if (mLayers.size() < 2 || mLayers.size() > 4) {
++            reject = MREJECT_LAYER_COUNT;
++            break;
++        }
++
++        /* bottom-to-top: SF gives every layer a distinct Z */
++        struct Ordered {
++            uint32_t z;
++            const LayerState* state;
++        } ordered[4];
++        size_t n = 0;
++        bool ok = true;
++        for (hwc2_layer_t id : mLayers) {
++            if (mDirtyLayers.count(id) == 0) {
++                ok = false; /* CLIENT-requested layer in the stack */
++                break;
++            }
++            const LayerState* state = getLayerState(id);
++            if (!state || !state->buffer) {
++                ok = false;
++                break;
++            }
++            ordered[n].z = state->zOrder;
++            ordered[n].state = state;
++            n++;
++        }
++        if (!ok) {
++            reject = MREJECT_CLIENT_REQUESTED;
++            break;
++        }
++        std::sort(ordered, ordered + n,
++                  [](const Ordered& a, const Ordered& b) { return a.z < b.z; });
++
++        const int32_t pw = int32_t(mFbInfo.width);
++        const int32_t ph = int32_t(mFbInfo.height);
++        bool scaledBase = false;
++        reject = MREJECT_COUNT_; /* sentinel: no reject yet */
++
++        for (size_t i = 0; i < n; i++) {
++            const LayerState* s = ordered[i].state;
++            const int32_t l = s->displayFrame.left, t = s->displayFrame.top;
++            const int32_t w = s->displayFrame.right - l;
++            const int32_t h = s->displayFrame.bottom - t;
++            /* integer source crop (SF hands the wallpaper a fractional
++             * one, e.g. 1090.9x1745.5 of the 1920x1920 buffer; the QSEED
++             * fetch is integer, the sub-pixel loss is invisible) */
++            const int32_t sx = int32_t(s->sourceCrop.left + 0.5f);
++            const int32_t sy = int32_t(s->sourceCrop.top + 0.5f);
++            const int32_t sw = int32_t(s->sourceCrop.right + 0.5f) - sx;
++            const int32_t sh = int32_t(s->sourceCrop.bottom + 0.5f) - sy;
++
++            if (s->transform != 0 || w <= 0 || h <= 0 || l < 0 || t < 0 ||
++                s->displayFrame.right > pw || s->displayFrame.bottom > ph ||
++                sx < 0 || sy < 0 || sw <= 0 || sh <= 0) {
++                reject = i == 0 ? MREJECT_BASE_GEOMETRY : MREJECT_UPPER_GEOMETRY;
++                break;
++            }
++            if (i == 0) {
++                if (l != 0 || t != 0 || w != pw || h != ph) {
++                    reject = MREJECT_BASE_GEOMETRY;
++                    break;
++                }
++                /* TB8703N-M204C: the bottom layer may scale through the
++                 * VIG0 QSEED (<= 4x down, <= 8x up, no decimation) */
++                scaledBase = sx != 0 || sy != 0 || sw != w || sh != h;
++                if (scaledBase &&
++                    (sw < 16 || sh < 16 || sw > w * 4 || sh > h * 4 ||
++                     w > sw * 8 || h > sh * 8)) {
++                    reject = MREJECT_BASE_GEOMETRY;
++                    break;
++                }
++            } else if (sw != w || sh != h) {
++                /* uppers stay 1:1 (offset-only crops are fine) */
++                reject = MREJECT_UPPER_GEOMETRY;
++                break;
++            }
++            /* plane alpha: only the scaled base may dim (LM FG_CONST);
++             * SF sets 0.95 on the wallpaper */
++            uint32_t a8 = 255;
++            if (i == 0 && scaledBase) {
++                if (s->planeAlpha <= 0.0f || s->planeAlpha > 1.0f) {
++                    reject = MREJECT_BLEND_ALPHA;
++                    break;
++                }
++                a8 = uint32_t(s->planeAlpha * 255.0f + 0.5f);
++                if (a8 == 0) {
++                    reject = MREJECT_BLEND_ALPHA;
++                    break;
++                }
++            } else if (s->planeAlpha != 1.0f) {
++                reject = MREJECT_BLEND_ALPHA;
++                break;
++            }
++            if (s->blendMode != HWC2_BLEND_MODE_NONE &&
++                s->blendMode != HWC2_BLEND_MODE_PREMULTIPLIED) {
++                reject = MREJECT_BLEND_ALPHA;
++                break;
++            }
++            if (s->dataspace != HAL_DATASPACE_UNKNOWN &&
++                s->dataspace != HAL_DATASPACE_V0_SRGB &&
++                s->dataspace != HAL_DATASPACE_SRGB) {
++                reject = MREJECT_DATASPACE;
++                break;
++            }
++
++            auto hnd = reinterpret_cast<const cros_gralloc_handle*>(s->buffer);
++            if (s->buffer->numFds < 1 || hnd->fds[0] < 0 ||
++                hnd->strides[0] < hnd->width * 4 || hnd->strides[0] > 0xffff ||
++                hnd->width > 0xffff || hnd->height > 0xffff) {
++                reject = MREJECT_NO_BUFFER;
++                break;
++            }
++            /* the crop must come from inside the surface */
++            if (uint32_t(sx + sw) > hnd->width || uint32_t(sy + sh) > hnd->height) {
++                reject = i == 0 ? MREJECT_BASE_GEOMETRY : MREJECT_UPPER_GEOMETRY;
++                break;
++            }
++            int fd = hnd->fds[0];
++            int slot = ioctl(m224::gFlipFd, TB8703N_M195_IOC_LOOKUP_BUF, &fd);
++            if (slot < 0) {
++                reject = MREJECT_NOT_CARVEOUT;
++                break;
++            }
++
++            m224::gMultiFlip.layer[i].slot = uint32_t(slot) + 1;
++            m224::gMultiFlip.layer[i].stride = hnd->strides[0];
++            m224::gMultiFlip.layer[i].src_xy = (uint32_t(sy) << 16) | uint32_t(sx);
++            m224::gMultiFlip.layer[i].src_wh = (uint32_t(sh) << 16) | uint32_t(sw);
++            m224::gMultiFlip.layer[i].img_wh = (hnd->height << 16) | hnd->width;
++            m224::gMultiFlip.layer[i].dst_xy = (uint32_t(t) << 16) | uint32_t(l);
++            m224::gMultiFlip.layer[i].dst_wh = (uint32_t(h) << 16) | uint32_t(w);
++            /* identity base scans out raw (M200 contract); a scaled base
++             * and the uppers blend in the LM */
++            uint32_t flags = 0;
++            if ((i > 0 || scaledBase) &&
++                s->blendMode == HWC2_BLEND_MODE_PREMULTIPLIED) {
++                flags |= TB8703N_M202_LAYER_PREMULT;
++            }
++            if (i == 0 && scaledBase && a8 < 255) {
++                flags |= a8 << 8;
++            }
++            m224::gMultiFlip.layer[i].flags = flags;
++        }
++        if (reject != MREJECT_COUNT_) {
++            break;
++        }
++
++        /* scaled-base pipe budget: three uppers only fit when one is a
++         * fullscreen identity (it rides the repurposed RGB0; the other
++         * two take RGB1/DMA0) - mirror of the kernel assignment */
++        if (scaledBase && n == 4) {
++            bool haveFullscreen = false;
++            for (size_t i = 1; i < n; i++) {
++                if (m224::gMultiFlip.layer[i].dst_xy == 0 &&
++                    m224::gMultiFlip.layer[i].src_xy == 0 &&
++                    m224::gMultiFlip.layer[i].dst_wh ==
++                        ((uint32_t(ph) << 16) | uint32_t(pw))) {
++                    haveFullscreen = true;
++                    break;
++                }
++            }
++            if (!haveFullscreen) {
++                reject = MREJECT_LAYER_COUNT;
++                break;
++            }
++        }
++
++        m224::gMultiFlip.nlayers = uint32_t(n);
++        m224::gMultiFrames++;
++        if (scaledBase) {
++            m224::gScaledFrames++;
++        }
++        if (!m224::gMultiEngaged) {
++            m224::gMultiEngaged = true;
++            ALOGI("TB8703N-M202: multi flip ENGAGED (%zu layers%s, frame %" PRIu64 ")", n,
++                  scaledBase ? ", scaled base" : "", m224::gMultiFrames);
++        }
++        return true;
++    } while (0);
++
++    m224::gMultiRejects[reject]++;
++    if (m224::gMultiEngaged) {
++        m224::gMultiEngaged = false;
++        ALOGI("TB8703N-M202: multi flip disengaged (reason %d) after %" PRIu64 " frames",
++              int(reject), m224::gMultiFrames);
++    }
++    return false;
++}
++
+ /*
+  * For each frame, SurfaceFlinger
+  *
+@@ -782,14 +1436,92 @@ void HWC2OnFbAdapter::setBuffer(buffer_handle_t buffer) {
+ }
+ 
+ bool HWC2OnFbAdapter::postBuffer() {
++    /* TB8703N-M202: multi-plane frame - the whole validated stack goes to
++     * the kernel in ONE ioctl (base pipe + LM-blended uppers, single CTL
++     * flush).  The ioctl waits out the previous latch, which is the
++     * swap-interval-1 throttle the fb device's post() normally provides;
++     * acquire fences were already waited in setLayerBuffer. */
++    if (m224::gMultiFlip.nlayers >= 2) {
++        /* TB8703N-M204C: v2 carries crops/dims; zero-crop stacks take the
++         * kernel's identity path, register-bit-exact to the proven v1 */
++        if (ioctl(m224::gFlipFd, TB8703N_M195_IOC_FLIP_MULTI2, &m224::gMultiFlip) != 0) {
++            ALOGE("TB8703N-M204: FLIP_MULTI2(%u) failed: %s", m224::gMultiFlip.nlayers,
++                  strerror(errno));
++            return false;
++        }
++        return true;
++    }
++
++    /* TB8703N-M200: on a direct-flip frame the layer buffer goes straight
++     * to the fb device (whose post() flips carveout slots zero-copy);
++     * otherwise the historic client-target path is unchanged. */
++    buffer_handle_t buffer = mFlipBuffer ? mFlipBuffer : mBuffer;
+     int error = 0;
+-    if (mBuffer) {
+-        error = mFbDevice->post(mFbDevice, mBuffer);
++    if (buffer) {
++        error = mFbDevice->post(mFbDevice, buffer);
+     }
+ 
+     return error == 0;
+ }
+ 
++int HWC2OnFbAdapter::acquireLatchFence() {
++    if (!m224::gLatchFenceSupported || m224::gFlipFd < 0) {
++        return -1;
++    }
++    /* One kernel fence, two consumers: the fd returned here is the
++     * present fence (SF owns and closes it); the dup kept in
++     * m224::gLastLatchFence backs the per-layer release fences handed out by
++     * getReleaseFences() right after.  Both signal at the same latch. */
++    int fd = ioctl(m224::gFlipFd, TB8703N_M195_IOC_GET_LATCH_FENCE);
++    if (fd < 0) {
++        ALOGW_IF(errno != ENODEV, "TB8703N-M221: GET_LATCH_FENCE failed: %s",
++                 strerror(errno));
++        return -1;
++    }
++    if (m224::gLastLatchFence >= 0) {
++        ::close(m224::gLastLatchFence);
++    }
++    m224::gLastLatchFence = dup(fd);
++    m224::gPresentFences++;
++    return fd;
++}
++
++int32_t HWC2OnFbAdapter::getReleaseFences(uint32_t* outNumElements, hwc2_layer_t* outLayers,
++                                          int32_t* outFences) {
++    if (m224::gLastLatchFence < 0) {
++        *outNumElements = 0;
++        return HWC2_ERROR_NONE;
++    }
++
++    /* A dup of the last latch fence for every layer that has a buffer:
++     * whichever buffer the just-presented frame displaced left the glass
++     * exactly at that latch.  For layers whose buffer did NOT change, SF
++     * merges consecutive release fences, so the extra fence is absorbed
++     * (the merge signals at the latch of the frame that really displaced
++     * the buffer). */
++    uint32_t count = 0;
++    if (outLayers && outFences) {
++        const uint32_t cap = *outNumElements;
++        for (const auto& it : mLayerStates) {
++            if (!it.second.buffer || count >= cap) {
++                continue;
++            }
++            outLayers[count] = it.first;
++            outFences[count] = dup(m224::gLastLatchFence);
++            count++;
++        }
++        m224::gReleaseFences += count;
++    } else {
++        for (const auto& it : mLayerStates) {
++            if (it.second.buffer) {
++                count++;
++            }
++        }
++    }
++    *outNumElements = count;
++    return HWC2_ERROR_NONE;
++}
++
+ void HWC2OnFbAdapter::setVsyncCallback(HWC2_PFN_VSYNC callback, hwc2_callback_data_t data) {
+     mVsyncThread.setCallback(callback, data);
+ }
+@@ -843,67 +1575,130 @@ bool HWC2OnFbAdapter::VsyncThread::sleepUntil(int64_t t) {
+ void HWC2OnFbAdapter::VsyncThread::start(int64_t firstVsync, int64_t period) {
+     mNextVsync = firstVsync;
+     mPeriod = period;
+-    mStarted = true;
++    mStarted.store(true, std::memory_order_release);
+     mThread = std::thread(&VsyncThread::vsyncLoop, this);
+ }
+ 
+ void HWC2OnFbAdapter::VsyncThread::stop() {
+-    {
+-        std::lock_guard<std::mutex> lock(mMutex);
+-        mStarted = false;
+-    }
++    /* TB8703N-M231: lock-free stop request; the loop notices within one
++     * bounded wait_for tick even if the notify is lost. */
++    mStarted.store(false, std::memory_order_release);
+     mCondition.notify_all();
+     mThread.join();
+ }
+ 
+ void HWC2OnFbAdapter::VsyncThread::setCallback(HWC2_PFN_VSYNC callback, hwc2_callback_data_t data) {
+-    std::lock_guard<std::mutex> lock(mMutex);
+-    mCallback = callback;
+-    mCallbackData = data;
++    /* TB8703N-M231: publish an immutable (callback, data) snapshot through
++     * one atomic pointer.  The pair can never tear, and this binder-served
++     * entry point can never block on adapter-internal state.  The handful
++     * of superseded snapshots per boot are intentionally leaked (bytes) --
++     * freeing them safely would require proving the vsync thread is not
++     * mid-invocation, i.e. exactly the locking this change removes. */
++    mCallbackInfo.store(new CallbackInfo{callback, data}, std::memory_order_release);
++    mCondition.notify_all();
+ }
+ 
+ void HWC2OnFbAdapter::VsyncThread::enableCallback(bool enable) {
+-    {
+-        std::lock_guard<std::mutex> lock(mMutex);
+-        mCallbackEnabled = enable;
+-    }
++    /* TB8703N-M231: lock-free enable/disable.  Run-20260820 live evidence
++     * (run-20260820-torch-settings-crash, wedge-composer-fulldump.txt):
++     * this hook blocked forever in mMutex.lock() while no live thread held
++     * the mutex, which wedged SF's main thread inside setVsyncEnabled and
++     * watchdog-looped every system_server generation (user-visible: all
++     * apps die every ~77 s until the board WDT reboots).  SF-facing entry
++     * points therefore must never take an adapter-internal lock. */
++    mCallbackEnabled.store(enable, std::memory_order_release);
+     mCondition.notify_all();
+ }
+ 
+ void HWC2OnFbAdapter::VsyncThread::vsyncLoop() {
+     prctl(PR_SET_NAME, "VsyncThread", 0, 0, 0);
+ 
+-    std::unique_lock<std::mutex> lock(mMutex);
+-    if (!mStarted) {
++    if (!mStarted.load(std::memory_order_acquire)) {
+         return;
+     }
++    ALOGI("TB8703N-M231: lock-free vsync control plane active");
+ 
+     while (true) {
+-        if (!mCallbackEnabled) {
+-            mCondition.wait(lock, [this] { return mCallbackEnabled || !mStarted; });
+-            if (!mStarted) {
+-                break;
+-            }
++        if (!mCallbackEnabled.load(std::memory_order_acquire)) {
++            /* TB8703N-M231: the control plane notifies without holding
++             * mMutex, so a notify can race this wait (classic lost
++             * wakeup).  The bounded wait_for re-checks the atomics every
++             * tick; the worst a lost wakeup costs is one 100 ms tick of
++             * vsync-enable latency.  mMutex guards nothing but this
++             * sleep. */
++            std::unique_lock<std::mutex> lock(mMutex);
++            mCondition.wait_for(lock, std::chrono::milliseconds(100), [this] {
++                return mCallbackEnabled.load(std::memory_order_acquire) ||
++                       !mStarted.load(std::memory_order_acquire);
++            });
++        }
++        /* TB8703N-M221A: check mStarted every iteration (historically only
++         * the !enabled branch checked it, so stop() with vsync enabled
++         * joined a loop that never exits). */
++        if (!mStarted.load(std::memory_order_acquire)) {
++            break;
++        }
++        if (!mCallbackEnabled.load(std::memory_order_acquire)) {
++            continue;
+         }
+ 
+-        lock.unlock();
+-
+-        // adjust mNextVsync if necessary
+-        int64_t t = now();
+-        if (mNextVsync < t) {
+-            int64_t n = (t - mNextVsync + mPeriod - 1) / mPeriod;
+-            mNextVsync += mPeriod * n;
++        /* TB8703N-M221A/M231: snapshot the registration and invoke it with
++         * NO adapter lock held.  The callback is a oneway HIDL transaction
++         * into SurfaceFlinger; when SF is frozen or being torn down the
++         * binder async buffer fills up and the oneway call BLOCKS in the
++         * driver.  The atomic snapshot pins the exact registration this
++         * tick fires against; a concurrent re-registration simply takes
++         * effect next tick. */
++        CallbackInfo* info = mCallbackInfo.load(std::memory_order_acquire);
++
++        bool fire = false;
++        int64_t timestamp = 0;
++
++        /* TB8703N-M221: hardware vsync.  WAIT_VSYNC2 blocks in the
++         * kernel until the next real INTF1 frame boundary and returns
++         * its CLOCK_MONOTONIC timestamp (microsecond accurate); SF's
++         * scheduler phase-locks to these instead of drifting on the
++         * free-running timer below (RC2 of the 33 ms animation beats). */
++        if (m224::gHwFd >= 0) {
++            M221Vsync v{};
++            if (ioctl(m224::gHwFd, TB8703N_M195_IOC_WAIT_VSYNC2, &v) == 0) {
++                fire = true;
++                timestamp = int64_t(v.timestamp_ns);
++                m224::gHwVsyncs.fetch_add(1, std::memory_order_relaxed);
++            } else if (errno == ENOTTY || errno == EBADF) {
++                ALOGW("TB8703N-M221: WAIT_VSYNC2 unavailable (%s), timer fallback",
++                      strerror(errno));
++                m224::gHwFd = -1;
++            } else {
++                /* ENODEV (display unpowered), ETIMEDOUT (FRAME_COUNT
++                 * frozen) or EINTR: nothing scanned out, so there is no
++                 * vsync to report.  Idle one period so a persistent
++                 * error cannot spin, then re-poll. */
++                sleepUntil(now() + mPeriod);
++            }
+         }
+-        bool fire = sleepUntil(mNextVsync);
+ 
+-        lock.lock();
++        if (m224::gHwFd < 0) {
++            // adjust mNextVsync if necessary
++            int64_t t = now();
++            if (mNextVsync < t) {
++                int64_t n = (t - mNextVsync + mPeriod - 1) / mPeriod;
++                mNextVsync += mPeriod * n;
++            }
++            fire = sleepUntil(mNextVsync);
++            timestamp = mNextVsync;
++        }
+ 
+         if (fire) {
+-            ALOGV("VsyncThread(%" PRId64 ")", mNextVsync);
+-            if (mCallback) {
+-                mCallback(mCallbackData, getDisplayId(), mNextVsync);
++            ALOGV("VsyncThread(%" PRId64 ")", timestamp);
++            if (info && info->callback) {
++                /* unlocked: see the snapshot comment above */
++                info->callback(info->data, getDisplayId(), timestamp);
+             }
+-            mNextVsync += mPeriod;
++        }
++
++        if (fire) {
++            mNextVsync = timestamp + mPeriod;
+         }
+     }
+ }
+diff --git a/graphics/composer/2.1/utils/hwc2onfbadapter/include/hwc2onfbadapter/HWC2OnFbAdapter.h b/graphics/composer/2.1/utils/hwc2onfbadapter/include/hwc2onfbadapter/HWC2OnFbAdapter.h
+index f1f11ef2bf8489be18c48de4cc0d924b9e1459d2..6c24fddfa4c173bf6d5696359d2e46c0a050db2a 100644
+--- a/graphics/composer/2.1/utils/hwc2onfbadapter/include/hwc2onfbadapter/HWC2OnFbAdapter.h
++++ b/graphics/composer/2.1/utils/hwc2onfbadapter/include/hwc2onfbadapter/HWC2OnFbAdapter.h
+@@ -17,10 +17,12 @@
+ #ifndef ANDROID_SF_HWC2_ON_FB_ADAPTER_H
+ #define ANDROID_SF_HWC2_ON_FB_ADAPTER_H
+ 
++#include <atomic>
+ #include <condition_variable>
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <unordered_map>
+ #include <unordered_set>
+ 
+ #define HWC2_INCLUDE_STRINGIFICATION
+@@ -74,13 +76,110 @@ public:
+     const std::unordered_set<hwc2_layer_t>& getDirtyLayers() const;
+     void clearDirtyLayers();
+ 
++    /*
++     * TB8703N-M206: whether the LAST validate accepted a direct/multi
++     * flip.  Gates getChangedCompositionTypes + acceptDisplayChanges so
++     * a DEVICE-validated stack is not forced back to CLIENT (the HIDL
++     * passthrough HwcHal ignores validate's own type count and always
++     * queries getChangedCompositionTypes afterwards - see .cpp).
++     * TB8703N-M224: bodies live in the .cpp over .bss-armored state.
++     */
++    void setFlipValidated(bool validated);
++    bool isFlipValidated() const;
++
++    /*
++     * TB8703N-M200: per-layer state needed by the single-fullscreen-layer
++     * direct-flip gate.  Only the properties the gate inspects are tracked;
++     * everything else keeps the historic "ignore and force client" behavior.
++     */
++    struct LayerState {
++        buffer_handle_t buffer{nullptr};
++        hwc_rect_t displayFrame{0, 0, 0, 0};
++        hwc_frect_t sourceCrop{0.0f, 0.0f, 0.0f, 0.0f};
++        int32_t transform{0};
++        int32_t blendMode{0 /* HWC2_BLEND_MODE_INVALID */};
++        int32_t dataspace{0 /* HAL_DATASPACE_UNKNOWN */};
++        float planeAlpha{1.0f};
++        uint32_t zOrder{0}; /* TB8703N-M202: stacking for multi-plane */
++    };
++    LayerState* getLayerState(hwc2_layer_t layer);
++
++    size_t layerCount() const { return mLayers.size(); }
++
++    /*
++     * Decide whether this frame is a direct flip: exactly one layer, SF
++     * requested device composition, fullscreen identity geometry, and the
++     * buffer is one of the kernel scanout carveout slots (M195 LOOKUP).
++     * On success the layer buffer is latched for postBuffer().
++     */
++    bool prepareDirectFlip();
++
++    /*
++     * TB8703N-M202/M204C: multi-plane variant - 2..4 device-requested
++     * layers, every buffer a carveout slot, bottom layer fullscreen
++     * (identity raw scanout, or scaled sourceCrop + plane alpha through
++     * the VIG0 QSEED - the home wallpaper), uppers unscaled/untransformed
++     * anywhere on the panel with NONE/PREMULT blending.  On success the
++     * ready m204_flip_multi is latched for postBuffer(), which hands it
++     * to the kernel in ONE atomic flush (MDP mixer blends; the SF GLES
++     * pass is skipped entirely).
++     */
++    bool prepareMultiFlip();
++
+     void setBuffer(buffer_handle_t buffer);
+     bool postBuffer();
+ 
++    /*
++     * TB8703N-M221: latch fence.  Called right after postBuffer(), the
++     * kernel returns a sync_file fd that signals when the CTL flush just
++     * queued is observed latched - i.e. when THIS frame's first scanout
++     * begins and every buffer it displaced is off-glass.  The fd is the
++     * present fence of the frame (returned to SF, which owns it); a dup
++     * is kept as the release fence source for getReleaseFences().
++     * Returns -1 when the kernel lacks M221 (historic no-fence path).
++     */
++    int acquireLatchFence();
++    int32_t getReleaseFences(uint32_t* outNumElements, hwc2_layer_t* outLayers,
++                             int32_t* outFences);
++    bool latchFenceSupported() const;
++
+     void setVsyncCallback(HWC2_PFN_VSYNC callback, hwc2_callback_data_t data);
+     void enableVsync(bool enable);
+     void getCapabilities(uint32_t* outCount, int32_t* outCapabilities);
+ 
++    /* TB8703N-M202 multi-plane ABI (mirror of the kernel driver).  Public
++     * since TB8703N-M224 so the .cpp's .bss-armored state can name it. */
++    struct M202Layer {
++        uint32_t slot;
++        uint32_t stride;
++        uint32_t dst_xy;
++        uint32_t dst_wh;
++        uint32_t flags;
++    };
++    struct M202FlipMulti {
++        uint32_t nlayers;
++        uint32_t pad;
++        M202Layer layer[4];
++    };
++    /* TB8703N-M204C: FLIP_MULTI2 ABI - per-layer source crop + surface
++     * dims; the bottom layer may scale (VIG0 QSEED) and carry a plane
++     * alpha in flags[15:8] (SF wallpaper dim). */
++    struct M204Layer {
++        uint32_t slot;
++        uint32_t stride;
++        uint32_t src_xy;
++        uint32_t src_wh;
++        uint32_t img_wh;
++        uint32_t dst_xy;
++        uint32_t dst_wh;
++        uint32_t flags;
++    };
++    struct M204FlipMulti {
++        uint32_t nlayers;
++        uint32_t pad;
++        M204Layer layer[4];
++    };
++
+ private:
+     framebuffer_device_t* mFbDevice{nullptr};
+     Info mFbInfo{};
+@@ -92,9 +191,52 @@ private:
+     uint64_t mNextLayerId{0};
+     std::unordered_set<hwc2_layer_t> mLayers;
+     std::unordered_set<hwc2_layer_t> mDirtyLayers;
++    std::unordered_map<hwc2_layer_t, LayerState> mLayerStates;
+ 
+     buffer_handle_t mBuffer{nullptr};
+ 
++    /*
++     * TB8703N-M224: the flip/fence/vsync gate state and evidence counters
++     * that used to live here were intermittently stomped by a one-shot
++     * init-time wild write into this heap object (m223 boot evidence).
++     * They now live as file-scope statics in the .cpp (.bss of this .so,
++     * out of any heap scribbler's reach).  mCanary[] occupies this region
++     * of the object instead so updateDebugString can report when (and
++     * where) the writer strikes.
++     */
++    static constexpr unsigned kCanaryWords = 48;
++    static constexpr uint64_t kCanaryPattern = 0x5AFE0000C0DE0000ull;
++    uint64_t mCanary[kCanaryWords]{};
++    bool mCanaryStompLogged{false};
++
++    /* TB8703N-M200 direct-flip state (armored counters in the .cpp). */
++    buffer_handle_t mFlipBuffer{nullptr};
++    enum FlipReject {
++        REJECT_LAYER_COUNT = 0,
++        REJECT_CLIENT_REQUESTED,
++        REJECT_NO_BUFFER,
++        REJECT_GEOMETRY,
++        REJECT_BLEND_ALPHA,
++        REJECT_DATASPACE,
++        REJECT_NOT_CARVEOUT,
++        REJECT_COUNT_
++    };
++
++    /* TB8703N-M202/M204 multi-plane gate reject taxonomy. */
++    enum MultiReject {
++        MREJECT_LAYER_COUNT = 0,
++        MREJECT_CLIENT_REQUESTED,
++        MREJECT_NO_BUFFER,
++        MREJECT_BASE_GEOMETRY,
++        MREJECT_UPPER_GEOMETRY,
++        MREJECT_BLEND_ALPHA,
++        MREJECT_DATASPACE,
++        MREJECT_NOT_CARVEOUT,
++        MREJECT_COUNT_
++    };
++    /* TB8703N-M202/M204/M206/M221 state + counters: .bss-armored in the
++     * .cpp since TB8703N-M224. */
++
+     std::unordered_set<HWC2::Capability> mCapabilities;
+ 
+     class VsyncThread {
+@@ -107,20 +249,43 @@ private:
+         void setCallback(HWC2_PFN_VSYNC callback, hwc2_callback_data_t data);
+         void enableCallback(bool enable);
+ 
++        /* TB8703N-M221: feed the loop from the kernel WAIT_VSYNC2 ioctl
++         * (hardware-timestamped vsync) instead of the free-running
++         * timer.  Must be called before start(); the fd is borrowed
++         * from the adapter (which closes it after stop()).
++         * TB8703N-M224: fd + counter live in the .cpp's .bss armor. */
++        void setHwFd(int fd);
++        uint64_t hwVsyncs() const;
++
+     private:
+         void vsyncLoop();
+         bool waitUntilNextVsync();
+ 
++        /* TB8703N-M231: immutable registration snapshot published through a
++         * single atomic pointer (see .cpp for the deadlock rationale). */
++        struct CallbackInfo {
++            HWC2_PFN_VSYNC callback;
++            hwc2_callback_data_t data;
++        };
++
+         std::thread mThread;
+         int64_t mNextVsync{0};
+         int64_t mPeriod{0};
+ 
++        /* TB8703N-M231: mMutex now guards ONLY the vsync thread's own
++         * condition-variable sleep.  All SF-facing control entry points
++         * (setCallback / enableCallback / stop) are lock-free: they store
++         * atomics and notify.  Run-20260820 live evidence: this process
++         * wedged with the old mMutex marked locked while no live thread
++         * held it (in-process corruption family; same address space has a
++         * known-crashy legacy gralloc/minigbm stack), and the resulting
++         * infinite mutex::lock() inside setVsyncEnabled wedged SF's main
++         * thread and watchdog-looped every system_server generation. */
+         std::mutex mMutex;
+         std::condition_variable mCondition;
+-        bool mStarted{false};
+-        HWC2_PFN_VSYNC mCallback{nullptr};
+-        hwc2_callback_data_t mCallbackData{nullptr};
+-        bool mCallbackEnabled{false};
++        std::atomic<bool> mStarted{false};
++        std::atomic<bool> mCallbackEnabled{false};
++        std::atomic<CallbackInfo*> mCallbackInfo{nullptr};
+     };
+     VsyncThread mVsyncThread;
+ };
+diff --git a/keymaster/3.0/default/KeymasterDevice.cpp b/keymaster/3.0/default/KeymasterDevice.cpp
+index 8b416c3f9acc5d792114edef2aa02da8ad568cb9..2653cf8a38906f0a57878e3de66a268c7f1abc00 100644
+--- a/keymaster/3.0/default/KeymasterDevice.cpp
++++ b/keymaster/3.0/default/KeymasterDevice.cpp
+@@ -22,6 +22,7 @@
+ #include <log/log.h>
+ 
+ #include <AndroidKeymaster3Device.h>
++#include <cstdlib>
+ #include <hardware/keymaster1.h>
+ #include <hardware/keymaster2.h>
+ #include <hardware/keymaster_defs.h>
+@@ -86,6 +87,11 @@ IKeymasterDevice* HIDL_FETCH_IKeymasterDevice(const char* name) {
+     if (name && strcmp(name, "softwareonly") == 0) {
+         return ::keymaster::ng::CreateKeymasterDevice();
+     } else if (name && strcmp(name, "default") == 0) {
++        const char* mainline_software = getenv("TB8703N_MAINLINE_SOFTWARE_KEYMASTER");
++        if (mainline_software && strcmp(mainline_software, "1") == 0) {
++            ALOGW("TB8703N mainline diagnostic: using software Keymaster");
++            return ::keymaster::ng::CreateKeymasterDevice();
++        }
+         return createKeymaster3Device();
+     }
+     return nullptr;

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <project path="TB8703/libcamera-work/libcamera" name="Xboxpig/libcamera" revision="8bb2cd1ee282a5db21dc0120112842f0c4bf34d8" upstream="refs/heads/tb8703n/6.12-mainline" groups="tb8703n,tb8703n-mainline" clone-depth="1" />
+  <project path="TB8703/linux-msm8953-mainline" name="Xboxpig/linux-msm8953-mainline" revision="b3d1607ddaf13a8299654293aca8c0ec442298ad" upstream="refs/heads/tb8703n/6.12-mainline" groups="tb8703n,tb8703n-mainline" clone-depth="1" />
+  <project path="TB8703/lk2nd" name="Xboxpig/lk2nd" revision="0bd25fd13f25dfb20dbc61463e6343c136ef1308" upstream="refs/heads/tb8703n/6.12-mainline" groups="tb8703n,tb8703n-mainline" clone-depth="1" />
+  <project path="device/lenovo/TB8703N" name="Xboxpig/android_device_lenovo_TB8703N" revision="70f2a1804f7e9d49c0073b2a7fb5e25349ccf405" upstream="refs/heads/tb8703n/6.12-mainline" groups="tb8703n" clone-depth="1" />
+  <project path="device/lenovo/msm8953-common" name="Xboxpig/android_device_lenovo_msm8953-common" revision="333d3cfa53ac1d18f5e19bb0aecfe36d7cfa0a84" upstream="refs/heads/tb8703n/6.12-mainline" groups="tb8703n" clone-depth="1" />
+  <project path="vendor/tb8703n-vulkan" name="Xboxpig/android_vendor_tb8703n-vulkan" revision="872c410e1737da3012ccb0398a6a37bef3ca6219" upstream="refs/heads/tb8703n/6.12-mainline" groups="tb8703n" clone-depth="1" />
+</manifest>
