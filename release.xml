@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <include name="default.xml" />
+  <project path="TB8703/release" name="Xboxpig/android_release_tb8703n" revision="d098fe00a8a15820b2a7a0a9f0cd042e7149b9e4" upstream="refs/heads/tb8703n/6.12-mainline" clone-depth="1" groups="tb8703n-mainline" />
+  <project path="TB8703/toolchain" name="Xboxpig/android_prebuilts_gcc_linux_x86_aarch64_public" revision="4b0e28361bcd6b5c9ec4736d8f8777070f1013cc" upstream="refs/heads/tb8703n/6.12-mainline" clone-depth="1" groups="tb8703n-mainline" />
+  <project path="vendor/lenovo/TB8703N" name="Xboxpig/android_vendor_lenovo_TB8703N_mainline_public" revision="aaa08a431b0761bced6277ad6172141845a2ea25" upstream="refs/heads/tb8703n/6.12-mainline" clone-depth="1" groups="tb8703n" />
+  <project path="vendor/lenovo/msm8953-common" name="Xboxpig/android_vendor_lenovo_msm8953-common_mainline_public" revision="1bc6873bc65bfdac016a6d4feab78747b5ba8913" upstream="refs/heads/tb8703n/6.12-mainline" clone-depth="1" groups="tb8703n" />
+</manifest>

@@ -5,9 +5,10 @@
 | 清单 | 项目路径 | 用途 |
 | --- | ---: | --- |
 | [default.xml](default.xml) | 1,136 | 公开源码、Android 上游基线与 14 个项目的补丁 |
+| [release.xml](release.xml) | 1,140 | 公开源码、两个 vendor 仓库、GCC 和脱敏后的 M248 镜像 |
 | [developer.xml](developer.xml) | 1,140 | 在公开源码上加入受限的设备和平台 vendor、AArch64 交叉工具链及开发镜像输入 |
 
-公开清单适合查阅和继续开发。生成完整的设备启动镜像还需要授权的厂商文件和本机开发输入。此仓库不公开可刷写镜像。
+公开清单适合查阅和继续开发。生成完整的设备启动镜像还需要授权的厂商文件和本机开发输入。公开镜像和校验和由 release.xml 指向的独立仓库提供。
 
 ## 同步公开源码
 
@@ -39,6 +40,14 @@ python3 .repo/manifests/tools/apply.py
 [patches/index.json](patches/index.json) 记录上游 Git 提交、补丁 SHA-256 和应用后的 Git tree ID。改动涉及图形栈、系统服务、硬件接口、ADB、存储和构建配置。公共补丁不包含任何开发机的 ADB 公钥。
 
 工具会先核对所有项目的 HEAD、补丁校验和及可应用性，再写入工作区。已应用的补丁会跳过。补丁作为工作区变更保留，重新同步前请先保存需要保留的开发改动。更新版本时请同时更新 [Android 清单](snippets/android.xml)、对应补丁及索引。
+
+## 同步公开发布版
+
+在空目录将 `repo init` 的 `-m default.xml` 改成 `-m release.xml`，然后执行相同的同步和平台补丁命令。
+
+公开镜像位于 `TB8703/release/images/tb8703n-m248-public-boot.img`。使用 `(cd TB8703/release && sha256sum -c SHA256SUMS)` 验证镜像和构建产物。公开镜像使用重新编译的 6.12 内核，并已移除预置 ADB 公钥和本机授权逻辑。已通过离线预检，尚未刷入实机验证。
+
+下方的 `m bootimage` 复现原版 M248，仍使用 `developer.xml` 的历史打包输入。公开版提供已打包的镜像。
 
 ## 授权开发环境
 
