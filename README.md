@@ -45,13 +45,15 @@ python3 .repo/manifests/tools/apply.py
 
 在空目录将 `repo init` 的 `-m default.xml` 改成 `-m release.xml`，然后执行相同的同步和平台补丁命令。
 
+厂商文件使用两个原 vendor 仓库的 `tb8703n/6.12-mainline` 分支。GCC 使用原工具链仓库的 `tb8703n/6.12-mainline-public` 分支。镜像由 Linux 仓库的 `tb8703n/m248-public-boot` 分支提供。
+
 公开镜像位于 `TB8703/release/images/tb8703n-m248-public-boot.img`。使用 `(cd TB8703/release && sha256sum -c SHA256SUMS)` 验证镜像和构建产物。公开镜像使用重新编译的 6.12 内核，并已移除预置 ADB 公钥和本机授权逻辑。已通过离线预检，尚未刷入实机验证。
 
 下方的 `m bootimage` 复现原版 M248，仍使用 `developer.xml` 的历史打包输入。公开版提供已打包的镜像。
 
 ## 授权开发环境
 
-私有清单要求 Git 凭据对全部四个私有仓库有读取权限。在另一个空目录执行以下命令。
+开发清单需要 Git 凭据读取两个内部 vendor 仓库和私有镜像仓库。在另一个空目录执行以下命令。
 
 ```bash
 repo init -u https://github.com/Xboxpig/android_manifest_tb8703n.git \
